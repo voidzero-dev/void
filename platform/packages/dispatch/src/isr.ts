@@ -2,13 +2,13 @@ import { isrCacheKey, isrCacheVariantPrefix, isrEdgeCacheUrl } from '@void/isr';
 import {
   decodeIsrCacheEntry,
   packIsrValue,
-  resolvePathTtl,
   SHARED_CACHE_POLICY_VERSION,
   serializeHeaders,
 } from '@void/isr/core';
 import type { IsrCacheEntry, IsrCacheMetadata } from '@void/isr/core';
 import { MAX_ISR_VARIANTS_PER_PATH } from '@void/isr/runtime';
 import { createIsrStore } from '@voidcloud/api/isr-store';
+import { matchedPageTtl } from '@voidcloud/api/stored-page';
 import type { Env } from './env.ts';
 import { matchSegmentPattern } from './pattern.ts';
 
@@ -30,6 +30,7 @@ export {
   resolveRevalidateTtl,
   serializeHeaders,
   shouldBypassIsr,
+  storedNowResponse,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   markPagesJsonCachePolicy,
@@ -38,6 +39,12 @@ export {
   usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
+export {
+  isHtmlResponse,
+  matchesLiteralPage,
+  optsOutOfStore,
+  pageToStore,
+} from '@voidcloud/api/stored-page';
 export type { IsrCacheEntry } from '@void/isr/core';
 
 /**
@@ -156,70 +163,6 @@ async function isVariantWriteAllowed(
     cursor = listed.list_complete ? undefined : listed.cursor;
   } while (cursor);
   return true;
-}
-
-/**
- * Effective ISR TTL for a `pages` entry that ALREADY matched `pathname`,
- * decoding the 3-STATE table the framework's `collectPages` emits:
- *   - a baked number is authoritative — `> 0` = ISR on, `0` = an EXPLICIT
- *     opt-out (a per-page `export const revalidate = 0`, or a global-0 config);
- *   - an ABSENT `revalidate` is INHERIT-eligible — resolve the RAW per-path
- *     `pathRevalidate` OBJECT config against the ACTUAL path, so a per-path `0`
- *     opt-out (or a wildcard / exact rule) that a dynamic page pattern straddles
- *     is honored at the edge (build-time baking cannot — hence the split).
- * Keep in sync with `collectPages` (`packages/void/src/isr-config.ts`) and the api
- * prewarm mirror (`packages/api/src/routes/deploy.ts`).
- */
-function matchedPageTtl(
-  page: { pattern: string; revalidate?: number },
-  pathRevalidate: Record<string, number> | undefined,
-  pathname: string,
-): number {
-  if (page.revalidate === undefined) {
-    return resolvePathTtl(pathRevalidate, pathname);
-  }
-  return page.revalidate > 0 ? page.revalidate : 0;
-}
-
-/**
- * A pattern is LITERAL when it has no param (`:name` or `[name]`), regex (`{...}`), or
- * wildcard (`*`) marker — so `matchSegmentPattern` matches ONLY the exact path,
- * never an arbitrary one. Used by `matchesLiteralPage` (applied to the whole
- * pattern).
- */
-function isLiteralPattern(pattern: string): boolean {
-  return !/[:{*[]/.test(pattern);
-}
-
-/**
- * True iff `target` EXACTLY matches a declared LITERAL ISR page (positive TTL).
- * A literal page pattern matches exactly one path, so a match POSITIVELY
- * identifies the fallback target as that specific author-declared ISR page.
- * A catch-all (`/:path{.+}`) or param page (`/:slug`) is NOT literal and never
- * vouches — it matches arbitrary paths, so it cannot certify an arbitrary
- * fallback target as public page content.
- */
-export function matchesLiteralPage(
-  pages: ReadonlyArray<{ pattern: string; revalidate?: number }> | undefined,
-  target: string,
-  pathRevalidate: Record<string, number> | undefined,
-): boolean {
-  if (!pages) {
-    return false;
-  }
-  for (const page of pages) {
-    if (matchSegmentPattern(page.pattern, target)) {
-      // First matching route WINS — mirror resolvePageTtl / the framework's
-      // matchRoute order (0077's invariant: never re-order, never skip a matching
-      // route). Authorize shared-caching of a fallback render only when that WINNING
-      // route is an exact literal page with a positive effective TTL; a catch-all/param
-      // winner means the framework renders this path dynamically, so it must NOT be
-      // cached. `matchedPageTtl` resolves an inherit-eligible literal page against the
-      // per-path config (a literal page maps to exactly one path — no straddle).
-      return isLiteralPattern(page.pattern) && matchedPageTtl(page, pathRevalidate, target) > 0;
-    }
-  }
-  return false;
 }
 
 /**

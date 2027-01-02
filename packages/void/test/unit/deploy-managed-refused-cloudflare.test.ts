@@ -87,6 +87,9 @@ vi.mock('../../src/cli/client', () => ({
     async supportsAssetSegments() {
       return false;
     }
+    async sendsFilesFirst() {
+      return false;
+    }
     async requestWorkerUploadUrls() {
       throw new Error('stop-here: reached the managed Worker upload');
     }

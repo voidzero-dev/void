@@ -20,7 +20,7 @@ import type { CloudBindings } from '../env/bindings.ts';
 import { isVoidInternalPath } from '../routing/internal-path.ts';
 import type { TypedRoutes } from '../routing/route-url.ts';
 import {
-  executeComposedHandler,
+  executeDefinedHandler,
   getHandlerComposition,
   setHandlerComposition,
 } from './composition.ts';
@@ -475,13 +475,11 @@ export function defineHandler(...args: Array<MiddlewareFn | HandlerFn>): TypedHa
   const middlewares = args.slice(0, -1) as Array<MiddlewareFn>;
   const handler = args.at(-1) as HandlerFn;
   // Pages read the recorded composition to render inside the same chain.
-  const composed = setHandlerComposition(
-    async (c: CloudContext) =>
-      executeComposedHandler(c, middlewares, async () => convertReturnValue(await handler(c))),
-    middlewares,
-    handler,
-  );
-  return composed as TypedHandler;
+  const composed = async (c: CloudContext): Promise<Response> =>
+    executeDefinedHandler(c, getHandlerComposition(composed), middlewares, handler, async () =>
+      convertReturnValue(await handler(c)),
+    );
+  return setHandlerComposition(composed, middlewares, handler) as TypedHandler;
 }
 
 /** Publish a composed page action's return value to action() without reloading page data. */

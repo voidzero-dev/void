@@ -9,6 +9,10 @@ export type DeployAssetManifestEntry = {
   size: number;
   /** @deprecated v1 alias of `blake3`. */
   hash: string;
+  /** Whether the file's name changes with its content. Platforms without `filesFirst` ignore it. */
+  fingerprinted?: boolean;
+  /** A `! Cache-Control` line in `_headers` takes away the year that a fingerprinted file gets. */
+  revalidated?: true;
 };
 
 /** Target-neutral output of packaging a Void application for deployment. */

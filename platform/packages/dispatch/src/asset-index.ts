@@ -10,6 +10,8 @@
  */
 import { isolateCache } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
+import { findDeployFile } from '@void/edge';
+import type { DeployFileList } from '@void/edge';
 import {
   assetIndexShardKey,
   assetIndexShardOf,
@@ -17,12 +19,17 @@ import {
   parseAssetIndexHeader,
   readAssetIndexShard,
 } from '@voidcloud/api/asset-index-records';
-import type { AssetIndexHeader, AssetIndexShard } from '@voidcloud/api/asset-index-records';
+import type {
+  AssetFilePolicy,
+  AssetIndexHeader,
+  AssetIndexShard,
+} from '@voidcloud/api/asset-index-records';
 import { readServingAssetManifest } from '@voidcloud/api/routing-records';
 import type { Env } from './env.ts';
 import { resolveStaticPath, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
-import { DispatchTimeoutError, StaticAssetBudget, withDelayedHedge } from './with-timeout.ts';
+import { DispatchTimeoutError, withDelayedHedge } from './with-timeout.ts';
+import type { StaticAssetBudget } from './with-timeout.ts';
 
 export const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 // Shard and header keys are written once and never change.
@@ -51,6 +58,8 @@ export type DeploymentAsset = Readonly<{
   hash: string;
   /** For a sharded index: the file is `size` bytes at `offset` of the R2 object `key`. */
   segment?: Readonly<{ key: string; offset: number; size: number }>;
+  /** What the deploy worked out. Absent for one from before it did. */
+  policy?: AssetFilePolicy;
 }>;
 
 /** `resolveStaticPath`'s answer, with where the resolved file's bytes are. */
@@ -62,11 +71,24 @@ export type ResolvedDeploymentAsset = Readonly<{
   spa?: boolean;
 }>;
 
+/** A file a request names: its decoded path, and the URL path that it answers at. */
+export type DeployedFileOfPath = Readonly<{ path: string; asset: DeploymentAsset; url: string }>;
+
+/** What a request names, or where the file's own spelling is. */
+export type DeployedFileMatch = DeployedFileOfPath | Readonly<{ redirect: string }>;
+
 export interface DeploymentAssetIndex {
   /** What the index's reads share; the caller's read of the resolved file belongs to it too. */
   readonly budget: StaticAssetBudget;
-  /** Resolve a request pathname the way Cloudflare Workers Assets would. */
+  /** Whether the deploy stored its files' headers. Known once a file was looked up. */
+  readonly storesPolicies: boolean;
+  /** For a deployment without `filesFirst`: resolve a request pathname as it was when it was made. */
   resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null>;
+  /** The file for a request's path, found as Cloudflare Workers Assets does. */
+  find(
+    pathname: string,
+    htmlHandling: AssetConfig['html_handling'],
+  ): Promise<DeployedFileMatch | null>;
   /** The file at exactly `path` (a decoded on-disk path), if the deployment has one. */
   file(path: string): Promise<DeploymentAsset | undefined>;
 }
@@ -188,13 +210,40 @@ async function readAssetIndexKey<T>(
   }
 }
 
+/** What `findDeployFile` reads: which names there are. */
+function pathView(has: (path: string) => boolean): DeployFileList['files'] {
+  return new Proxy<DeployFileList['files']>(
+    {},
+    {
+      getOwnPropertyDescriptor: (_target, path) =>
+        typeof path === 'string' && has(path)
+          ? { configurable: true, enumerable: true, value: 0 }
+          : undefined,
+    },
+  );
+}
+
 class LegacyAssetIndex implements DeploymentAssetIndex {
+  readonly storesPolicies = false;
   readonly budget: StaticAssetBudget;
   readonly #manifest: Record<string, string>;
+  // Only its names matter here.
+  readonly #paths: DeployFileList['files'];
 
   constructor(budget: StaticAssetBudget, manifest: Record<string, string>) {
     this.budget = budget;
     this.#manifest = manifest;
+    this.#paths = pathView((path) => Object.hasOwn(manifest, path));
+  }
+
+  async find(
+    pathname: string,
+    htmlHandling: AssetConfig['html_handling'],
+  ): Promise<DeployedFileMatch | null> {
+    const match = findDeployFile(this.#paths, pathname, htmlHandling);
+    return match && 'name' in match
+      ? { path: match.name, asset: { hash: this.#manifest[match.name] }, url: pathname }
+      : (match ?? null);
   }
 
   async resolve(pathname: string, config: AssetConfig): Promise<ResolvedDeploymentAsset | null> {
@@ -222,6 +271,43 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
     this.budget = reader.budget;
     this.#reader = reader;
     this.#shardCount = shardCount;
+  }
+
+  get storesPolicies(): boolean {
+    return [...this.#shards.values()].some(({ policies }) => policies !== undefined);
+  }
+
+  /**
+   * Run `findDeployFile` over a view of the loaded shards. A path whose shard is not loaded reads as
+   * absent and marks that shard as needed, so the first run asks for every name that the path can
+   * have. Pages wait for this lookup too, so those shards load at once. Then run again, until a run
+   * needs nothing new: its answer is the one the whole index would give.
+   */
+  async find(
+    pathname: string,
+    htmlHandling: AssetConfig['html_handling'],
+  ): Promise<DeployedFileMatch | null> {
+    const needed = new Set<number>();
+    const view = pathView((path) => {
+      const index = assetIndexShardOf(path, this.#shardCount);
+      const shard = this.#shards.get(index);
+      if (!shard) {
+        needed.add(index);
+      }
+      return shard !== undefined && Object.hasOwn(shard.files, path);
+    });
+    for (;;) {
+      needed.clear();
+      const match = findDeployFile(view, pathname, htmlHandling);
+      if (needed.size === 0) {
+        if (!match || 'redirect' in match) {
+          return match ?? null;
+        }
+        const asset = this.#asset(match.name);
+        return asset ? { path: match.name, asset, url: pathname } : null;
+      }
+      await this.#load([...needed]);
+    }
   }
 
   /**
@@ -278,8 +364,12 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
     if (!shard || !Object.hasOwn(shard.files, path)) {
       return undefined;
     }
-    const [segment, offset, size, hash] = shard.files[path];
-    return { hash, segment: { key: shard.segments[segment], offset, size } };
+    const [segment, offset, size, hash, policy] = shard.files[path];
+    return {
+      hash,
+      segment: { key: shard.segments[segment], offset, size },
+      ...(policy !== undefined && shard.policies && { policy: shard.policies[policy] }),
+    };
   }
 
   async #load(indexes: ReadonlyArray<number>): Promise<void> {
@@ -314,7 +404,7 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
 
 /**
  * Open a deployment's asset index, or null when it has none. Reading the
- * index and the shards a lookup needs share `timeoutMs`. Throws
+ * index and the shards a lookup needs share `budget`. Throws
  * `DispatchTimeoutError` or `StaticAssetReadError`, from here or from a lookup.
  *
  * `cacheTtl` applies to the `manifest:{deploymentId}` read, where KV also
@@ -325,15 +415,10 @@ export async function openDeploymentAssetIndex(
   env: Env,
   deploymentId: string,
   projectId: string,
-  timeoutMs: number,
+  budget: StaticAssetBudget,
   cacheTtl = 86_400,
 ): Promise<DeploymentAssetIndex | null> {
-  const reader: AssetIndexReader = {
-    env,
-    projectId,
-    deploymentId,
-    budget: new StaticAssetBudget(timeoutMs),
-  };
+  const reader: AssetIndexReader = { env, projectId, deploymentId, budget };
   let head: AssetIndexHead;
   try {
     head = await assetIndexCachesFor(env.ROUTING).heads.get(deploymentId, () =>

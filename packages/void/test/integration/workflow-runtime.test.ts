@@ -38,6 +38,8 @@ async function startWorker(options: {
 export const scheduled = async () => {}, __voidCollectPrerenderPaths = () => [];
 export const __voidRenderStaticNotFound = () => new Response(), __voidHandleInternalRoute = () => null;
 export const __voidDevAuth = undefined;
+export const __voidFileList = { files: {}, policies: [] };
+export const __voidFiles = { answers: () => false, isBuildFile: () => false };
 export const __withRawEnv = (_env, fn) => fn();
 ${options.routes ?? 'export default { fetch: () => new Response() };'}`,
   );

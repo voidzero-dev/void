@@ -165,6 +165,10 @@ function validateClassMigrations(
  */
 const ARTIFACTS_BINDING_NAME = /^[A-Za-z](?:[A-Za-z0-9_]{0,43}[A-Za-z0-9])?$/;
 
+function isPathList(list: unknown): list is Array<string> {
+  return Array.isArray(list) && list.every((path) => typeof path === 'string');
+}
+
 export function validateManifestShape(manifest: unknown): string | null {
   if (!isRecord(manifest)) {
     return 'invalid manifest shape: expected a JSON object';
@@ -491,6 +495,10 @@ export function validateManifestShape(manifest: unknown): string | null {
     return 'invalid manifest shape: ssr must be a boolean';
   }
 
+  if (manifest.filesFirst !== undefined && manifest.filesFirst !== true) {
+    return 'invalid manifest shape: filesFirst must be true when present';
+  }
+
   for (const key of [
     'workerMain',
     'compatibilityDate',
@@ -691,6 +699,17 @@ export function validateManifestShape(manifest: unknown): string | null {
       if (entry.revalidate !== undefined && typeof entry.revalidate !== 'number') {
         return 'invalid manifest shape: pages entry revalidate must be a number';
       }
+    }
+  }
+
+  if (manifest.pageMiddleware !== undefined) {
+    const lists: unknown = manifest.pageMiddleware;
+    if (!Array.isArray(lists) || !lists.every(isPathList)) {
+      return 'invalid manifest shape: pageMiddleware must be an array of path lists';
+    }
+    const count = lists.reduce((sum, list) => sum + list.length + 1, 0);
+    if (count > MAX_PAGES * 2) {
+      return `invalid manifest shape: pageMiddleware has ${count} entries, exceeds the ${MAX_PAGES * 2} entry limit`;
     }
   }
 

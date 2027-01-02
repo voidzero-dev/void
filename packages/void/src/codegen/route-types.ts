@@ -287,7 +287,7 @@ export function generateRouteTypes(
     '  type MiddlewarePrefix<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
     '    ? `/${Segment}` | `/${Segment}${MiddlewarePrefix<`/${Rest}`>}`',
     '    : P extends "/" ? "" : P;',
-    '  type MiddlewareScope = MiddlewarePath<RoutePath> | `${MiddlewarePath<MiddlewarePrefix<RoutePath>>}/**` | "/**";',
+    '  type MiddlewareScope = MiddlewarePath<RoutePath> | `${MiddlewarePath<MiddlewarePrefix<RoutePath>>}/**` | "/**" | `!/${string}`;',
     '  export type MiddlewarePaths = readonly [MiddlewareScope, ...Array<MiddlewareScope>];',
     '  export type RouteQueryValue = string | number | boolean | null | undefined;',
     '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',

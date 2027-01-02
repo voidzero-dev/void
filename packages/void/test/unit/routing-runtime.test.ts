@@ -1,5 +1,5 @@
-import { Hono } from 'hono';
-import type { Context, MiddlewareHandler } from 'hono';
+import { Context, Hono } from 'hono';
+import type { MiddlewareHandler } from 'hono';
 import { compress } from 'hono/compress';
 import { setCookie } from 'hono/cookie';
 import { etag } from 'hono/etag';
@@ -25,7 +25,6 @@ import {
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { convertReturnValue } from '../../src/runtime/handler/response.ts';
 import { createClientAssetTags, createManifestLoader } from '../../src/runtime/routing/assets.ts';
-import type { ClientManifest, ManifestLoader } from '../../src/runtime/routing/assets.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import {
   createHttpRouteHandler,
@@ -33,7 +32,7 @@ import {
   createRoutingRuntime,
   hasRuntimeCredential,
   isDirectoryDenial,
-  isIntentionalNotFound,
+  isMissingPath,
   serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
@@ -42,6 +41,7 @@ import type {
   RoutingRule,
   RoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
+import { answerFromPageStore } from '../../src/runtime/routing/page-store.ts';
 import {
   createAssetNotFound,
   createPageGetHandler,
@@ -52,17 +52,25 @@ import {
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
 import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
-import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 import {
-  applyAssetCachePolicy,
-  createAssetCachePolicy,
+  isUnchangedStaticAsset,
+  markStaticAsset,
+} from '../../src/runtime/routing/static-asset-marker.ts';
+import {
   createAssetFallback,
   createBindingFilter,
   createWorkerFetch,
-  intentionalNotFoundRequests,
 } from '../../src/runtime/routing/worker.ts';
 import type { RuntimeEnvironment } from '../../src/runtime/routing/worker.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+
+/** An app without files. */
+const NO_FILES = {
+  answers: () => false,
+  mayBeInVite: () => false,
+  isInVite: async () => false,
+  isBuildFile: () => false,
+};
 
 const context = { waitUntil() {}, passThroughOnException() {}, props: {} };
 const wrap = <T>(_env: RuntimeEnvironment, callback: () => T): T => callback();
@@ -612,9 +620,7 @@ describe('typed HTTP execution', () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app, options);
     app.use(routing.contextMiddleware);
-    if (!('managedDispatch' in options || 'nodeTarget' in options)) {
-      app.notFound(routing.trackNotFound());
-    }
+    app.notFound(routing.trackNotFound());
     app.use('/compressed', compress({ threshold: 0 }));
     app.use('/cloned', async (c, next) => {
       await next();
@@ -693,7 +699,7 @@ describe('typed HTTP execution', () => {
       });
       const env = { ASSETS: { fetch: files } };
       const response = await assets(request, env, await app.fetch(request, env, {} as never));
-      return { response, kept: isIntentionalNotFound(request) };
+      return { response, kept: !isMissingPath(request) };
     };
     for (const path of [
       '/plain',
@@ -715,14 +721,10 @@ describe('typed HTTP execution', () => {
     }
     expect(await (await read('/plain')).response.json()).toEqual({ missing: true });
     expect(files).not.toHaveBeenCalled();
-    for (const path of ['/dropped', '/retried', '/unknown']) {
+    for (const path of ['/dropped', '/retried', '/retried-rebuilt', '/unknown']) {
       const { response, kept } = await read(path);
       expect(await response.text(), path).toBe('file');
       expect(kept, path).toBe(false);
-    }
-    // A native Worker keeps any 404 without a body that middleware rebuilds.
-    if ('managedDispatch' in options || 'nodeTarget' in options) {
-      expect((await read('/retried-rebuilt', 'HEAD')).kept).toBe(false);
     }
   });
 
@@ -735,9 +737,7 @@ describe('typed HTTP execution', () => {
       const app = new Hono();
       const routing = createRoutingRuntime(app, options);
       app.use(routing.contextMiddleware);
-      if (!('managedDispatch' in options || 'nodeTarget' in options)) {
-        app.notFound(routing.trackNotFound());
-      }
+      app.notFound(routing.trackNotFound());
       const read = async (path: string) => {
         const request = new Request(`https://app.test${path}`);
         const env = { ASSETS: { fetch: async () => new Response('file') } };
@@ -749,7 +749,7 @@ describe('typed HTTP execution', () => {
         return {
           status: response.status,
           body: await response.text(),
-          kept: isIntentionalNotFound(request),
+          kept: !isMissingPath(request),
         };
       };
       return { app, routing, read };
@@ -1314,7 +1314,7 @@ describe('typed HTTP execution', () => {
   });
   it('merges header rules in order after recursive fallback and stops fallback cycles', async () => {
     const app = new Hono();
-    const runtime = createRoutingRuntime(app, { nodeTarget: true, dev: true });
+    const runtime = createRoutingRuntime(app, { dev: true });
     app.use(runtime.contextMiddleware);
     app.use(
       runtime.headerMiddleware([
@@ -1323,18 +1323,19 @@ describe('typed HTTP execution', () => {
       ]),
     );
     app.notFound(
-      async (c) =>
-        (await runtime.applyFallback(c, [
-          { source: '/a', destination: '/b', status: 200 },
-          { source: '/b', destination: '/a', status: 200 },
-        ])) ?? runtime.markNoMatch(c.req.raw, new Response('missing', { status: 404 })),
+      runtime.trackNotFound(
+        async (c) =>
+          (await runtime.applyFallback(c, [
+            { source: '/a', destination: '/b', status: 200 },
+            { source: '/b', destination: '/a', status: 200 },
+          ])) ?? new Response('missing', { status: 404 }),
+      ),
     );
-    const response = await app.fetch(new Request('https://app.test/a'));
+    const response = await app.fetch(new Request('https://app.test/a'), {}, context);
     expect(response.status).toBe(404);
     // Only the destination's rules apply, as in edge routing and platform dispatch.
     expect(response.headers.get('x-rule')).toBe('one');
     expect(response.headers.get('X-Void-Routing')).toBe('fallback[/a] -> /b (unknown)');
-    expect(response.headers.get('X-Void-No-Match')).toBe('1');
   });
 });
 
@@ -1345,6 +1346,7 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
   );
   return createWorkerFetch({
     app,
+    files: NO_FILES,
     assets: createAssetFallback(),
     withRawEnv: wrap,
     withRuntimeEnv: wrap,
@@ -1387,8 +1389,10 @@ describe('static page at a redirected path', () => {
   ): Promise<string> => {
     const app = new Hono();
     const managedDispatch = env.__VOID_ACCESS_IDENTITY !== undefined;
-    app.use(createRoutingRuntime(app, { managedDispatch }).contextMiddleware);
+    const routing = createRoutingRuntime(app, { managedDispatch });
+    app.use(routing.contextMiddleware);
     app.use(middleware);
+    app.notFound(routing.trackNotFound());
     const response = await worker({ app })(
       new Request(url, { headers }),
       { ...env, ASSETS },
@@ -1460,7 +1464,7 @@ describe('static page at a redirected path', () => {
     const request = new Request('https://app.test/admin.html', {
       headers: { 'X-Void-Original-URL': 'https://app.test/login' },
     });
-    const response = await createAssetFallback()(
+    const response = await createAssetFallback({ isFramework: true })(
       request,
       { ASSETS },
       new Response(null, { status: 404 }),
@@ -1479,15 +1483,6 @@ describe('static page at a redirected path', () => {
   const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
   it.each<[string, (routing: RoutingRuntime) => (c: Context) => Promise<Response>]>([
     ['Pages', (routing) => createPagesFallback({ routing, errors })],
-    [
-      'SSR',
-      (routing) =>
-        createSsrFallback({
-          routing,
-          load: async () => ({}),
-          assets: async () => ({ css: '', body: '', preloads: '' }),
-        }),
-    ],
     ['asset-only', (routing) => createAssetNotFound({ routing })],
   ])('serves a rewritten page in place only when a rule names it (%s)', async (_, fallback) => {
     const app = new Hono();
@@ -1509,15 +1504,19 @@ describe('static page at a redirected path', () => {
     expect(await Promise.all(answers)).toEqual(['200 page at /admin', '307 /admin', '307 /admin']);
   });
 
-  it('keeps an intentional 404 for the page', async () => {
-    const hide: MiddlewareHandler = async (c, next) => {
-      if (c.req.path !== '/admin') {
-        return next();
-      }
-      intentionalNotFoundRequests.add(c.req.raw);
-      return c.text('hidden', 404);
-    };
-    expect(await get(hide, 'https://app.test/admin.html')).toBe('404 hidden');
+  it('keeps a 404 that middleware answers for the page', async () => {
+    const app = new Hono();
+    const routing = createRoutingRuntime(app);
+    app.use(routing.contextMiddleware);
+    app.use(async (c, next) => (c.req.path === '/admin' ? c.text('hidden', 404) : next()));
+    app.notFound(routing.trackNotFound());
+    const assets = createAssetFallback();
+    const response = await worker({ app, assets })(
+      new Request('https://app.test/admin.html'),
+      { ASSETS },
+      context,
+    );
+    expect([response.status, await response.text()]).toEqual([404, 'hidden']);
   });
 });
 
@@ -1624,6 +1623,12 @@ describe('Void header boundary', () => {
     expect(await response.json()).toEqual({ headers: [], dev: true, project: true });
   });
 });
+
+/** An app whose page asks for its stored copy at its last step. */
+const storableApp = {
+  fetch: async (request: Request) =>
+    answerFromPageStore(new Context(request), async () => new Response('rendered')),
+};
 
 describe('typed Worker fetch execution', () => {
   it('proves the actual named metadata version and never echoes requested override or private metadata', async () => {
@@ -1856,7 +1861,10 @@ describe('typed Worker fetch execution', () => {
   it('stamps ISR deployment once, refreshes host and bypasses the cache for WebSocket upgrades', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
-    const fetch = worker({ isr: { deploymentId: () => 'deploy-one', handle } });
+    const fetch = worker({
+      app: storableApp,
+      isr: { deploymentId: () => 'deploy-one', handle },
+    });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
       'cache',
     );
@@ -1894,210 +1902,12 @@ describe('typed Worker fetch execution', () => {
 });
 
 describe('typed asset fallthrough', () => {
-  it('defaults missing JSON types without adding a charset', () => {
-    const request = new Request('https://app.test/assets/app-settings.json');
-    const response = applyAssetCachePolicy(request, new Response(null));
-    expect(response.headers.get('content-type')).toBe('application/json');
-  });
-
-  it.each([['private, max-age=60'], ['no-store'], ['no-cache'], ['public, max-age=120']])(
-    'preserves the authored %s policy for hashed assets',
-    (policy) => {
-      const source = new Response('asset', { headers: { 'cache-control': policy } });
-      const response = applyAssetCachePolicy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        source,
-        'assets',
-        true,
-      );
-      expect(response.headers.get('cache-control')).toBe(policy);
-      expect(source.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
-    },
-  );
-  it.each([
-    ['/assets/app-settings.json', 'application/json'],
-    ['/assets/client.js', 'text/javascript'],
-    ['/assets/page-abcdefgh.html', 'text/html'],
-    ['/assets/client-abcdefgh.js', 'text/html'],
-    ['/public/client-abcdefgh.js', 'text/javascript'],
-  ])('does not make %s (%s) immutable', (path, contentType) => {
-    const source = new Response('asset', {
-      headers: {
-        'cache-control': 'public, max-age=0, must-revalidate',
-        'content-type': contentType,
-      },
-    });
-    expect(
-      applyAssetCachePolicy(new Request('https://app.test' + path), source).headers.get(
-        'cache-control',
-      ),
-    ).toBe('public, max-age=0, must-revalidate');
-  });
-  it('recognizes the configured directory, hash, query and HEAD without overriding cookies', () => {
-    const request = new Request('https://app.test/static/chunks/client-EmOhWjz4.js?cache=1', {
-      method: 'HEAD',
-    });
-    const source = new Response(null, {
-      headers: { 'cache-control': 'must-revalidate, PUBLIC, max-age=0' },
-    });
-    expect(
-      applyAssetCachePolicy(request, source, '/static/', true).headers.get('cache-control'),
-    ).toBe('public, max-age=31536000, immutable');
-    expect(source.headers.get('cache-control')).toBe('must-revalidate, PUBLIC, max-age=0');
-    const cookie = new Response('asset', { headers: { 'set-cookie': 'local=value; Path=/' } });
-    expect(
-      applyAssetCachePolicy(request, cookie, 'static', true).headers.get('cache-control'),
-    ).toBe('no-store');
-  });
-  it.each<ClientManifest>([{}, { client: { file: 'assets/client-abcdefgh.js' } }])(
-    'uses conservative cache policy without build provenance: %j',
-    async (manifest) => {
-      const load = vi.fn(async () => manifest);
-      const policy = createAssetCachePolicy('assets', load);
-      const response = await policy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        {},
-        new Response('asset', {
-          headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-        }),
-      );
-      expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
-      await policy(
-        new Request('https://app.test/assets/app-settings.json'),
-        {},
-        new Response('asset'),
-      );
-      expect(load).toHaveBeenCalledTimes(1);
-    },
-  );
-  it.each(['missing', 'rejected'])(
-    'serves assets and retries after a %s manifest lookup',
-    async (failure) => {
-      const path = 'assets/client-abcdefgh.js';
-      const load = vi
-        .fn<ManifestLoader>()
-        .mockImplementationOnce(async () => {
-          if (failure === 'rejected') {
-            throw new Error('unavailable');
-          }
-          return null;
-        })
-        .mockResolvedValue({ client: { file: path, immutableFiles: [path] } });
-      const policy = createAssetCachePolicy('assets', load);
-      const request = () => new Request(`https://app.test/${path}`);
-      const response = await policy(request(), {}, new Response('asset'));
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      await expect(response.text()).resolves.toBe('asset');
-      const recovered = await policy(request(), {}, new Response('asset'));
-      expect(recovered.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      await policy(request(), {}, new Response('asset'));
-      expect(load).toHaveBeenCalledTimes(2);
-    },
-  );
-  it('keeps a stalled manifest lookup from blocking later asset requests', async () => {
-    const load = vi
-      .fn<ManifestLoader>()
-      .mockImplementationOnce(() => new Promise<ClientManifest | null>(() => {}))
-      .mockImplementation(async () => ({
-        client: {
-          file: 'assets/client-abcdefgh.js',
-          immutableFiles: ['assets/client-abcdefgh.js'],
-        },
-      }));
-    const policy = createAssetCachePolicy('assets', load);
-    // The first request's lookup never settles, as a canceled request's fetch may not.
-    void policy(
-      new Request('https://app.test/assets/stalled-11111111.js'),
-      {},
-      new Response('asset'),
-    );
-    const response = await policy(
-      new Request('https://app.test/assets/client-abcdefgh.js'),
-      {},
-      new Response('asset', {
-        headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-      }),
-    );
-    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-    expect(load).toHaveBeenCalledTimes(2);
-  });
-  it.each(['success', 'miss'])(
-    'caches the successful manifest when %s resolves first',
-    async (first) => {
-      let resolveHit!: (manifest: ClientManifest | null) => void;
-      let resolveMiss!: (manifest: ClientManifest | null) => void;
-      const hit = new Promise<ClientManifest | null>((resolve) => {
-        resolveHit = resolve;
-      });
-      const miss = new Promise<ClientManifest | null>((resolve) => {
-        resolveMiss = resolve;
-      });
-      const load = vi.fn<ManifestLoader>((request) =>
-        new URL(request.url).pathname.includes('/hit-') ? hit : miss,
-      );
-      const policy = createAssetCachePolicy('assets', load);
-      const asset = () =>
-        new Response('asset', {
-          headers: { 'cache-control': 'public, max-age=0, must-revalidate' },
-        });
-      const ranHit = policy(new Request('https://app.test/assets/hit-11111111.js'), {}, asset());
-      const ranMiss = policy(new Request('https://app.test/assets/miss-22222222.js'), {}, asset());
-      const finishHit = () =>
-        resolveHit({
-          client: {
-            file: 'assets/client-abcdefgh.js',
-            immutableFiles: ['assets/client-abcdefgh.js'],
-          },
-        });
-      if (first === 'success') {
-        finishHit();
-        await ranHit;
-        resolveMiss(null);
-      } else {
-        resolveMiss(null);
-        await ranMiss;
-        finishHit();
-      }
-      await Promise.all([ranHit, ranMiss]);
-      const response = await policy(
-        new Request('https://app.test/assets/client-abcdefgh.js'),
-        {},
-        asset(),
-      );
-      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      expect(load).toHaveBeenCalledTimes(2);
-    },
-  );
-  it('preserves non-success, redirects and mutation responses', () => {
-    for (const source of [
-      new Response('missing', { status: 404 }),
-      Response.redirect('https://app.test/new', 302),
-    ]) {
-      expect(
-        applyAssetCachePolicy(new Request('https://app.test/assets/client-abcdefgh.js'), source),
-      ).toBe(source);
-    }
-    const source = new Response('post');
-    expect(
-      applyAssetCachePolicy(
-        new Request('https://app.test/assets/client-abcdefgh.js', { method: 'POST' }),
-        source,
-      ),
-    ).toBe(source);
-  });
   it('uses fresh requests, skips mutations and preserves intentional responses', async () => {
     const binding = vi.fn(async (request: Request) => {
       const path = new URL(request.url).pathname;
-      return path === '/.vite/manifest.json'
-        ? Response.json({
-            client: {
-              file: 'assets/file-abcdefgh.js',
-              immutableFiles: ['assets/file-abcdefgh.js'],
-            },
-          })
-        : new Response(path);
+      return new Response(path);
     });
-    const serve = createAssetFallback();
+    const serve = createAssetFallback({ isFramework: true });
     const post = new Request('https://app.test/mutate', { method: 'POST', body: 'body' });
     await post.text();
     const intentional = new Response('missing', { status: 404 });
@@ -2110,13 +1920,7 @@ describe('typed asset fallthrough', () => {
     const request = new Request('https://app.test/assets/file-abcdefgh.js');
     const asset = await serve(request, { ASSETS: { fetch: binding } }, intentional);
     expect(binding.mock.calls[0][0]).not.toBe(request);
-    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-    const plain = await serve(
-      new Request('https://app.test/file.js'),
-      { ASSETS: { fetch: binding } },
-      intentional,
-    );
-    expect(plain.headers.get('cache-control')).toBe('no-store');
+    expect(await asset.text()).toBe('/assets/file-abcdefgh.js');
   });
 });
 
@@ -2184,7 +1988,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.post(
         '/api/x',
@@ -2307,7 +2111,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/maintenance'));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
       const response = await app.fetch(
@@ -2320,7 +2124,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/login?tab=profile', 307));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
 
@@ -2346,7 +2150,7 @@ describe('typed Pages and SSR execution', () => {
         const app = new Hono();
         const runtime = createRoutingRuntime(app, { nodeTarget: true });
         app.use(runtime.contextMiddleware);
-        app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+        app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
         if (kind === 'middleware') {
           app.use('/source', (c) => (c as RoutingContext).rewrite(destination));
         } else {
@@ -2393,7 +2197,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.all(
         '/api/auth/*',
@@ -2413,7 +2217,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       // As the routing compiler registers pages/parts/[...slug] with trailingSlash:
       // without the slash, so the route also matches the URL without one.
@@ -2465,7 +2269,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       if (kind === 'middleware') {
         app.use('/app/*', (c) => (c as RoutingContext).rewrite(destination));
       } else {
@@ -2537,6 +2341,7 @@ describe('typed Pages and SSR execution', () => {
       };
       app.use(
         createPageRouteMarker(matchedRoutes, {
+          files: NO_FILES,
           notFoundPage: notFoundPage ? fallbackRouting : false,
         }),
       );
@@ -2662,7 +2467,7 @@ describe('typed Pages and SSR execution', () => {
     it.each([
       ['an unmatched URL with a not-found page', '/missing', true, true],
       ['an unmatched URL without a not-found page', '/missing', false, false],
-      ['an unmatched file path', '/missing.png', true, false],
+      ['an unmatched URL with a dot in it', '/missing.v2', true, true],
       ['an unmatched API path', '/api/missing', true, false],
     ])('answers for %s', async (_, path, notFoundPage, page) => {
       const { app, probes } = createKindApp({ notFoundPage });
@@ -2950,8 +2755,9 @@ describe('typed Pages and SSR execution', () => {
   it.each([
     [{ Accept: 'text/html' }, true],
     [{}, true],
-    [{ Accept: 'application/json' }, false],
+    [{ Accept: 'application/json' }, true],
     [{ Accept: '*/*', 'Sec-Fetch-Dest': 'image' }, false],
+    [{ Accept: 'text/html', 'Sec-Fetch-Dest': 'empty' }, false],
     [{ Accept: 'application/json', 'X-VoidPages': 'true' }, true],
   ] as const)(
     'uses the app not-found component only for page requests: %j',
@@ -2984,8 +2790,6 @@ describe('typed Pages and SSR execution', () => {
     const files = new Map([
       ['/assets/app.js', 'text/javascript'],
       ['/favicon.ico', 'image/x-icon'],
-      ['/terms.html', 'text/html'],
-      ['/terms', 'text/html'],
       ['/LICENSE', 'text/plain'],
       ['/about', 'text/html'],
       ['/about/', 'text/html'],
@@ -2994,9 +2798,6 @@ describe('typed Pages and SSR execution', () => {
       ASSETS: {
         fetch: async (request: Request) => {
           const path = new URL(request.url).pathname;
-          if (path === '/terms/') {
-            return Response.redirect('https://app.test/terms', 307);
-          }
           const type = files.get(path);
           return type
             ? new Response('file', { headers: { 'Content-Type': type } })
@@ -3004,7 +2805,8 @@ describe('typed Pages and SSR execution', () => {
         },
       },
     };
-    for (const path of ['/assets/app.js', '/favicon.ico', '/terms.html', '/terms', '/LICENSE']) {
+    // Listed HTML answers before the fallback, so only other files get this far.
+    for (const path of ['/assets/app.js', '/favicon.ico', '/LICENSE']) {
       const response = await app.fetch(new Request('https://app.test' + path), env);
       expect(response.status, path).toBe(200);
       expect(await response.text(), path).toBe('file');
@@ -3018,14 +2820,16 @@ describe('typed Pages and SSR execution', () => {
 
   it('tries Pages assets before fallbacks and distinguishes files, API requests and unknown documents', async () => {
     const app = new Hono();
-    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    const routing = createRoutingRuntime(app, { nodeTarget: true, managedDispatch: true });
     app.use(routing.contextMiddleware);
     app.notFound(
-      createPagesFallback({
-        routing,
-        errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
-        fallbackRules: [{ source: '/old', destination: '/new', status: 200 }],
-      }),
+      routing.trackNotFound(
+        createPagesFallback({
+          routing,
+          errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
+          fallbackRules: [{ source: '/old', destination: '/new', status: 200 }],
+        }),
+      ),
     );
     app.get('/new', (c) => c.text('fallback'));
     const env = {
@@ -3040,7 +2844,7 @@ describe('typed Pages and SSR execution', () => {
     const doc = await app.fetch(new Request('https://app.test/missing'), env);
     expect(doc.headers.get('X-Void-No-Match')).toBe('1');
     const file = await app.fetch(new Request('https://app.test/file.css'), env);
-    expect(file.headers.has('X-Void-No-Match')).toBe(false);
+    expect(file.headers.get('X-Void-No-Match')).toBe('1');
     const api = await app.fetch(new Request('https://app.test/api/missing'), env);
     expect(await api.text()).toBe('Not Found');
     expect(api.headers.has('X-Void-No-Match')).toBe(false);
@@ -3063,7 +2867,8 @@ describe('typed Pages and SSR execution', () => {
     expect(await (await app.fetch(new Request('https://app.test/document'))).text()).toBe(
       'rendered',
     );
-    expect((await app.fetch(new Request('https://app.test/file.css'))).status).toBe(404);
+    const styles = { headers: { 'Sec-Fetch-Dest': 'style' } };
+    expect((await app.fetch(new Request('https://app.test/file.css', styles))).status).toBe(404);
   });
 });
 
@@ -3126,13 +2931,16 @@ describe('typed error rendering', () => {
     expect(production).not.toContain('dev only');
     expect(production).not.toContain('@vite/client');
   });
-  it('keeps API/file errors plain and HEAD bodies empty', async () => {
+  it('keeps API and script errors plain and HEAD bodies empty', async () => {
     const errors = createErrorRenderer({ dev: true, projectRoot: '/project', homeDir: '/home' });
-    for (const path of ['/api/error', '/file.css']) {
+    for (const [path, destination] of [
+      ['/api/error', 'document'],
+      ['/file.js', 'script'],
+    ]) {
       expect(
         await errors
           .createResponse(
-            new Request('https://app.test' + path),
+            new Request('https://app.test' + path, { headers: { 'Sec-Fetch-Dest': destination } }),
             500,
             'Internal Server Error',
             new Error('private'),
@@ -3459,11 +3267,11 @@ describe('static asset marker', () => {
   ) {
     const app = new Hono();
     const routing = createRoutingRuntime(app, { nodeTarget });
-    const seen: Array<unknown> = [];
+    const seen: Array<boolean> = [];
     app.use(routing.contextMiddleware);
     app.use(async (c, next) => {
       await next();
-      seen.push((c as Context).get('__voidStaticAsset'));
+      seen.push(isUnchangedStaticAsset(c as Context));
     });
     app.get('/new', (c) => c.text('fallback rule'));
     app.notFound(fallback(routing));
@@ -3499,20 +3307,23 @@ describe('static asset marker', () => {
   ])('marks only ASSETS hits from the %s fallback', async (_label, fallback, unmarked) => {
     const { app, seen } = markerApp(fallback);
     for (const path of ['/favicon.ico', '/assets/client-abcdefgh.js']) {
-      const response = await app.fetch(new Request('https://app.test' + path), env);
+      const response = await app.fetch(
+        new Request('https://app.test' + path, { headers: { 'Sec-Fetch-Dest': 'image' } }),
+        env,
+      );
       expect(response.status).toBe(200);
-      expect(seen.pop()).toMatchObject({ policy: response.headers.get('cache-control') });
+      expect(seen.pop()).toBe(true);
     }
     for (const path of unmarked) {
-      await app.fetch(new Request('https://app.test' + path), env);
-      expect(seen.pop(), path).toBeUndefined();
+      await app.fetch(new Request('https://app.test' + path), env, context);
+      expect(seen.pop(), path).toBe(false);
     }
   });
 
   it('does not mark responses without an ASSETS binding', async () => {
     const { app, seen } = markerApp((routing) => createPagesFallback({ routing, errors }));
     await app.fetch(new Request('https://app.test/favicon.ico'));
-    expect(seen.pop()).toBeUndefined();
+    expect(seen.pop()).toBe(false);
   });
 });
 
@@ -3520,7 +3331,11 @@ describe('native HTTPS policy', () => {
   it('redirects HTTP before ISR and the app, keeping path, query and method', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const app = { fetch: vi.fn(async () => new Response('app')) };
-    const fetch = worker({ alwaysUseHttps: true, app, isr: { deploymentId: () => 'd', handle } });
+    const fetch = worker({
+      alwaysUseHttps: true,
+      app,
+      isr: { deploymentId: () => 'd', handle },
+    });
     const response = await fetch(
       new Request('http://oxc.rs/docs?q=1', { method: 'POST' }),
       { ISR_CACHE: {} },
@@ -3549,7 +3364,11 @@ describe('native HTTPS policy', () => {
     },
   ])('serves the cached page for $name', async ({ url, alwaysUseHttps }) => {
     const handle = vi.fn(async () => new Response('cache'));
-    const fetch = worker({ alwaysUseHttps, isr: { deploymentId: () => 'd', handle } });
+    const fetch = worker({
+      alwaysUseHttps,
+      app: storableApp,
+      isr: { deploymentId: () => 'd', handle },
+    });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('cache');

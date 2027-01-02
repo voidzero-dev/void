@@ -1,5 +1,6 @@
+import { isApiPath, requestsPage } from '@void/edge';
 import { Context } from 'hono';
-import type { MiddlewareHandler } from 'hono';
+import type { MiddlewareHandler, Next } from 'hono';
 import type { matchedRoutes as honoMatchedRoutes } from 'hono/route';
 import {
   PRESERVED_QUERY_HEADER,
@@ -15,13 +16,17 @@ import { handlePageGet, handlePageMutation, recoverPageFailure } from '../../pag
 import { installPageRequestKind, isPageDataRequest } from '../../pages/request-kind.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
-import type { AssetBinding } from '../env/bindings.ts';
+import { runStorableHandler } from '../handler/composition.ts';
+import type { CloudContext } from '../handler/index.ts';
 import type { ClientAssetTags } from './assets.ts';
 import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
-import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
+import { fetchRequestedFile, hasRoutedFile, sendRoutedFile, takeRoutedFile } from './files.ts';
+import type { AppFiles } from './files.ts';
+import type { RoutingRule, RoutingRuntime } from './index.ts';
+import { answerFromPageStore } from './page-store.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
-import { applyAssetCachePolicy, createAssetCachePolicy, fetchStaticAsset } from './worker.ts';
+import { isBuildRecord } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
 type PageGetArguments = Parameters<typeof handlePageGet>;
@@ -137,10 +142,15 @@ export function answeringRouteHandler(
 export function createPageErrorHandler(
   matchedRoutes: MatchedRoutes,
   fallback: ErrorRenderer['onError'],
+  files: Pick<AppFiles, 'answers'>,
 ): ErrorRenderer['onError'] {
   const recovering = new WeakSet<Context>();
   return async (error, c) => {
-    if ((c.req.method !== 'GET' && c.req.method !== 'HEAD') || recovering.has(c)) {
+    if (
+      (c.req.method !== 'GET' && c.req.method !== 'HEAD') ||
+      recovering.has(c) ||
+      files.answers(c.req.raw)
+    ) {
       return fallback(error, c);
     }
     // Use the first endpoint, not a broad Pages pattern that follows an API route.
@@ -200,9 +210,12 @@ export function createPageErrorHandler(
  */
 export function createPageRouteMarker(
   matchedRoutes: MatchedRoutes,
-  options: { notFoundPage: false | PagesFallbackRouting },
+  options: {
+    notFoundPage: false | PagesFallbackRouting;
+    files: Pick<AppFiles, 'answers' | 'mayBeInVite' | 'isInVite'>;
+  },
 ): MiddlewareHandler {
-  const { notFoundPage } = options;
+  const { notFoundPage, files } = options;
   return async (c, next) => {
     // Routes after this one. Later middleware sits further along the matched routes.
     const from = c.req.routeIndex + 1;
@@ -217,16 +230,19 @@ export function createPageRouteMarker(
       }
       return answer;
     };
+    const isPage = (): boolean => {
+      const handler = answering();
+      return handler
+        ? pageHandlers.has(handler)
+        : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
+    };
     let page: boolean | undefined;
-    installPageRequestKind(c, () => {
-      if (page === undefined) {
-        const handler = answering();
-        page = handler
-          ? pageHandlers.has(handler)
-          : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
-      }
-      return page;
-    });
+    installPageRequestKind(c, () => (page ??= !files.answers(c.req.raw) && isPage()));
+    const { ASSETS } = (c.env ?? {}) as RuntimeEnvironment;
+    if (ASSETS && files.mayBeInVite(c.req.raw) && isPage()) {
+      // Middleware can't wait for the answer, so it has to be there before.
+      page = !(await files.isInVite(c.req.raw, ASSETS));
+    }
     if (actionNameOf(c.req.raw)) {
       const handler = answering();
       if (handler && namedActionHandlers.has(handler)) {
@@ -245,30 +261,41 @@ function exposedPageQuery(mod: PageModule) {
 
 export function createPageGetHandler(options: PageRouteOptions): (c: Context) => Promise<Response> {
   const handler = markRouteHandler(async (context: Context) => {
-    if (!preparePageRequest(context, options)) {
+    const sendFile = takeRoutedFile(context);
+    if (!sendFile && !preparePageRequest(context, options)) {
       return context.notFound();
     }
-    let mod: PageModule;
+    const load = async (): Promise<PageModule> =>
+      options.load ? options.load() : { head: options.head };
     try {
-      mod = options.load ? await options.load() : { head: options.head };
-    } catch (error) {
-      mod = {
-        loader: () => {
-          throw error;
-        },
-      };
-    }
-    try {
-      return await handlePageGet(
-        mod.loader,
-        mod.head,
-        context as PageGetArguments[2],
-        options.componentId,
-        options.render,
-        options.assets,
-        options.headConfig ?? undefined,
-        { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
-      );
+      if (sendFile) {
+        // Without its module, the page's check can't run, so the file isn't sent either.
+        return await sendRoutedFile(context, (await load()).loader, sendFile);
+      }
+      let isLoaded = true;
+      const mod = await load().catch((error: unknown): PageModule => {
+        isLoaded = false;
+        return {
+          loader: () => {
+            throw error;
+          },
+        };
+      });
+      const run = () =>
+        handlePageGet(
+          mod.loader,
+          mod.head,
+          context as PageGetArguments[2],
+          options.componentId,
+          options.render,
+          options.assets,
+          options.headConfig ?? undefined,
+          { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
+        );
+      // Without its module, the page's check can't run, so a stored copy isn't sent either.
+      return await (isLoaded
+        ? runStorableHandler(context as CloudContext, mod.loader, run)
+        : run());
     } catch (error) {
       const response = await recoverPageFailure(
         error,
@@ -287,6 +314,13 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
   pageGetOptions.set(handler, options);
   pageHandlers.set(handler, options);
   return handler;
+}
+
+/** Sends a file through a page's or route's own middleware, at a URL that only the file answers. */
+export function createFileOnlyHandler(
+  handler: (c: Context, next: Next) => Response | Promise<Response>,
+): MiddlewareHandler {
+  return (c, next) => (hasRoutedFile(c) ? Promise.resolve(handler(c, next)) : next());
 }
 
 /** Build-only rendering bypasses application middleware and serializes no request data. */
@@ -352,10 +386,6 @@ export function createPageMutationHandler(
   return markRouteHandler(mutationHandler);
 }
 
-const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
-const isFilePath = (path: string) =>
-  path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
-
 /** What the Pages fallback consults before it renders the not-found page. */
 export type PagesFallbackRouting = {
   routing: RoutingRuntime;
@@ -369,22 +399,19 @@ export type PagesFallbackRouting = {
  * How the Pages fallback answers a request no route matched, in its order:
  *
  * - `not-found`: a plain 404 for an API path or a method other than GET or HEAD.
- * - `page-slash`: a redirect that adds the slash to a page URL, unless a static file there answers.
+ * - `page-slash`: a redirect that adds the slash to a page URL.
  * - `rule`: a fallback rule's rewrite or redirect.
- * - `file`: the custom 404 for a file path.
  * - `slash`: a redirect that adds or drops the trailing slash.
  * - `page`: the root not-found page.
  * - `custom`: the custom 404.
  *
- * A static file at the URL answers before every answer but `not-found`; only
- * the fallback can fetch it.
+ * What the ASSETS binding has at the URL answers before every answer but `not-found`.
  */
-type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 'page' | 'custom';
+type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'slash' | 'page' | 'custom';
 
 /**
- * The one list of the Pages fallback's answers. The fallback acts on it after
- * its static file check, and the page route marker reads it to tell whether
- * the not-found page answers. The two agree unless a handler calls
+ * The one list of the Pages fallback's answers. The fallback acts on it, and the page route marker
+ * reads it to tell whether the not-found page answers. The two agree unless a handler calls
  * `c.notFound()` after the marker, which skips the fallback rules and the added slash.
  */
 function answerUnmatched(
@@ -396,7 +423,6 @@ function answerUnmatched(
   if (isApiPath(path) || (method !== 'GET' && method !== 'HEAD')) {
     return 'not-found';
   }
-  // Dynamic page patterns also match real files, which must keep their URLs.
   if (
     fallback.trailingSlash &&
     !path.endsWith('/') &&
@@ -407,13 +433,11 @@ function answerUnmatched(
   if (fallback.fallbackRules && fallback.routing.answersWithFallback(c, fallback.fallbackRules)) {
     return 'rule';
   }
-  if (isFilePath(path)) {
-    return 'file';
-  }
   // With `trailingSlash`, a page would have answered 'page-slash' above. The slash URL of a
   // route's own 404 is then only a miss, which a fallback rule could answer.
   const redirects = fallback.trailingSlash
-    ? !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
+    ? // A missing `/logo.png` is no page that lacks a slash.
+      !/\.[^/]*$/.test(path) && !path.endsWith('/') && !fallback.routing.isHandlerNotFound(c)
     : path.endsWith('/');
   if (path !== '/' && redirects) {
     return 'slash';
@@ -422,13 +446,7 @@ function answerUnmatched(
 }
 
 function isPageDocumentRequest(c: Context): boolean {
-  const destination = c.req.header('Sec-Fetch-Dest');
-  const accept = c.req.header('Accept');
-  return (
-    isPageDataRequest(c) ||
-    ((!destination || destination === 'document' || destination === 'empty') &&
-      (!accept || accept.includes('text/html') || accept.includes('*/*')))
-  );
+  return isPageDataRequest(c) || requestsPage(c.req.raw);
 }
 
 export async function renderDirectoryNotFound(
@@ -440,8 +458,7 @@ export async function renderDirectoryNotFound(
   if (path === '/api' || path.startsWith('/api/') || !['GET', 'HEAD'].includes(c.req.method)) {
     return c.text('Not Found', 404);
   }
-  const filePath = path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
-  if (pageNotFound && !filePath && isPageDocumentRequest(c)) {
+  if (pageNotFound && isPageDocumentRequest(c)) {
     const response = await pageNotFound(c);
     if (response.status === 404) {
       return response;
@@ -451,47 +468,33 @@ export async function renderDirectoryNotFound(
   return errors.serveCustomPage(c, 404, 'Not Found');
 }
 
-async function cacheStaticAsset(
-  c: Context,
-  response: Response,
-  cachePolicy: ReturnType<typeof createAssetCachePolicy>,
-): Promise<Response> {
-  const request = c.req.raw;
-  const originalPathname = (c as RoutingContext).originalUrl?.()?.pathname;
-  return markStaticAsset(
-    c,
-    originalPathname !== undefined && originalPathname !== new URL(request.url).pathname
-      ? applyAssetCachePolicy(request, response)
-      : await cachePolicy(request, c.env as RuntimeEnvironment, response),
-  );
-}
-
 /**
- * Cloudflare redirects `/index.html` to `/` and `/about.html` to `/about`. A rule that names such a
- * file gets the file instead, so the visitor's URL stays. Other rewrites keep the redirect, so that
- * middleware for `/about` decides about a file that the visitor picked.
+ * What the ASSETS binding has at a URL that no listed file and no route has: the shell of an app that
+ * asks for one with `routing.notFound`, a file added to the output after the build, and in dev a file
+ * that only Vite knows. Nothing when app code called `c.notFound()`, which can be a check that refuses
+ * the file at this URL.
  */
-function fetchRequestedAsset(
-  assets: AssetBinding,
-  c: Context,
-  routing: RoutingRuntime,
-): Promise<Response> {
-  const request = c.req.raw;
-  const servesHtmlFile = c.req.path.endsWith('.html') && routing.isNamedByRule(c);
-  return fetchStaticAsset(
-    assets,
-    servesHtmlFile ? new Request(request, { redirect: 'follow' }) : request,
-  );
+async function fetchUnlistedFile(c: Context, routing: RoutingRuntime): Promise<Response | null> {
+  const assets =
+    routing.isHandlerNotFound(c) || isBuildRecord(c.req.path)
+      ? undefined
+      : (c.env as RuntimeEnvironment | undefined)?.ASSETS;
+  const response = assets && (await fetchRequestedFile(assets, c, routing));
+  if (!response || response.status === 404) {
+    return null;
+  }
+  const file = new Response(response.body, response);
+  // From a header rule, which the app applies after middleware.
+  file.headers.delete('Set-Cookie');
+  return markStaticAsset(c, file, response);
 }
 
 export function createPagesFallback(
   options: PagesFallbackRouting & {
     pageNotFound?: (c: Context) => Promise<Response>;
     errors: ErrorRenderer;
-    assetsDir?: string;
   },
 ): (c: Context) => Promise<Response> {
-  const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
     // The loader's own boundary owns this 404; skip root rendering and asset fallbacks.
     if (ownsLoaderNotFoundBoundary(c)) {
@@ -499,49 +502,21 @@ export function createPagesFallback(
     }
     const answer = answerUnmatched(c, options, options.pageNotFound !== undefined);
     if (answer === 'not-found') {
+      options.routing.refuseFallback(c);
       return c.text('Not Found', 404);
     }
-    const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-    // A loader that called `c.notFound()` already claimed this URL. Serving a
-    // static file that happens to share the path would turn its bytes into the
-    // loader's return value, so answer from the not-found path instead.
-    const assetResponse: Response = handlesPageLoaderNotFound(c)
-      ? new Response('Not Found', { status: 404 })
-      : assets && typeof assets.fetch === 'function'
-        ? await fetchRequestedAsset(assets, c, options.routing)
-        : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
-    if (answer === 'page-slash') {
-      // Directory indexes may be served without a redirect by the asset binding.
-      let directoryIndex = false;
-      if (
-        assetResponse.status === 200 &&
-        assetResponse.headers.get('Content-Type')?.split(';')[0] === 'text/html' &&
-        assets
-      ) {
-        const url = new URL(c.req.url);
-        url.pathname += '/';
-        // Node adapters can expose Request wrappers whose native getters cannot
-        // be read as RequestInit. Copy only what this GET/HEAD probe needs.
-        const index = await assets.fetch(
-          new Request(url, {
-            method: c.req.method,
-            headers: c.req.raw.headers,
-            redirect: c.req.raw.redirect,
-            signal: c.req.raw.signal,
-          }),
-        );
-        directoryIndex = index.status === 200;
-        await index.body?.cancel();
-      }
-      if (assetResponse.status === 404 || directoryIndex) {
-        await assetResponse.body?.cancel();
-        const url = new URL(c.req.url);
-        url.pathname += '/';
-        return Response.redirect(url.href, 301);
-      }
+    // A loader that called `c.notFound()` already claimed this URL. A file's bytes would become
+    // the loader's return value, so answer from the not-found path instead.
+    const file = handlesPageLoaderNotFound(c) ? null : await fetchUnlistedFile(c, options.routing);
+    const html = file?.headers.get('Content-Type')?.split(';')[0] === 'text/html';
+    if (answer === 'page-slash' && (!file || html)) {
+      await file?.body?.cancel();
+      const url = new URL(c.req.url);
+      url.pathname += '/';
+      return Response.redirect(url.href, 301);
     }
-    if (assetResponse.status !== 404) {
-      return cacheStaticAsset(c, assetResponse, cachePolicy);
+    if (file) {
+      return file;
     }
     if (answer === 'rule' && options.fallbackRules) {
       const fallback = await options.routing.applyFallback(c, options.fallbackRules);
@@ -549,21 +524,15 @@ export function createPagesFallback(
         return fallback;
       }
     }
-    if (answer === 'file') {
-      return options.errors.serveCustomPage(c, 404, 'Not Found');
-    }
     if (answer === 'slash') {
       const path = c.req.path;
       const url = new URL(c.req.url);
       url.pathname = options.trailingSlash ? `${path}/` : path.slice(0, -1);
       return Response.redirect(url.href, 301);
     }
-    return options.routing.markNoMatch(
-      c.req.raw,
-      await (answer === 'page' && options.pageNotFound
-        ? options.pageNotFound(c)
-        : options.errors.serveCustomPage(c, 404, 'Not Found')),
-    );
+    return answer === 'page' && options.pageNotFound
+      ? options.pageNotFound(c)
+      : options.errors.serveCustomPage(c, 404, 'Not Found');
   };
 }
 
@@ -582,25 +551,10 @@ export function createSsrFallback(options: {
     componentId: undefined,
     nonce: string | undefined,
   ) => Promise<ClientAssetTags>;
-  assetsDir?: string;
 }): (c: Context) => Promise<Response> {
-  const cachePolicy = createAssetCachePolicy(options.assetsDir);
-  const fetchAssets = async (c: Context): Promise<Response> => {
-    const binding = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-    const { method } = c.req;
-    // Files answer only GET and HEAD, and the route may have read the body of other requests.
-    const ownNotFound =
-      options.routing.isHandlerNotFound(c) && method !== 'GET' && method !== 'HEAD';
-    if (!binding || typeof binding.fetch !== 'function' || ownNotFound) {
-      return options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
-    }
-    const response: Response = await fetchRequestedAsset(binding, c, options.routing);
-    return response.status === 404
-      ? options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }))
-      : cacheStaticAsset(c, response, cachePolicy);
-  };
   return async (c) => {
-    if (options.nodeTarget && options.fallbackRules) {
+    // The entry renders every URL, so a rule has to come before it.
+    if (options.fallbackRules) {
       const fallback = await options.routing.applyFallback(c, options.fallbackRules);
       if (fallback) {
         return fallback;
@@ -611,54 +565,42 @@ export function createSsrFallback(options: {
     if (
       path === '/api' ||
       path.startsWith('/api/') ||
-      /\/[^/]+\.[^/]+$/.test(path) ||
       (destination && destination !== 'document' && destination !== 'empty')
     ) {
-      const response = await fetchAssets(c);
-      if (!options.nodeTarget && options.fallbackRules && response.status === 404) {
-        const fallback = await options.routing.applyFallback(c, options.fallbackRules);
-        if (fallback) {
-          return fallback;
-        }
+      const file = await fetchUnlistedFile(c, options.routing);
+      if (file) {
+        return file;
       }
-      return response;
+      return new Response('Not Found', { status: 404 });
     }
     const mod = await options.load();
     const render = typeof mod.render === 'function' ? mod.render : mod.default;
     if (typeof render !== 'function') {
       throw new Error('ssr: Invalid entry. Export render(c, assetTags).');
     }
-    return options.routing.preserveNotFound(
-      await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
+    return answerFromPageStore(c, async () =>
+      options.routing.preserveNotFound(
+        await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
+      ),
     );
   };
 }
 export function createAssetNotFound(options: {
   routing: RoutingRuntime;
-  nodeTarget?: boolean;
+  /** Whether nothing else has files: on Node.js, or because a platform looks for them. */
+  hasListedFiles?: boolean;
   fallbackRules?: Array<RoutingRule>;
-  assetsDir?: string;
 }): (c: Context) => Promise<Response> {
-  const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
-    const { method, path } = c.req;
-    // In an SPA, the binding answers a missing path with index.html, which must not replace an
-    // API's own 404. Outside `/api`, a route such as `/[slug]` also matches the app's files.
-    const mayBeFile =
-      !options.routing.isHandlerNotFound(c) ||
-      (!isApiPath(path) && (method === 'GET' || method === 'HEAD'));
-    if (!options.nodeTarget && mayBeFile) {
-      const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
-      if (assets && typeof assets.fetch === 'function') {
-        const response: Response = await fetchRequestedAsset(assets, c, options.routing);
-        if (response.status !== 404) {
-          return cacheStaticAsset(c, response, cachePolicy);
-        }
+    if (!options.hasListedFiles) {
+      const file = await fetchUnlistedFile(c, options.routing);
+      if (file) {
+        return file;
       }
     }
     const fallback = options.fallbackRules
       ? await options.routing.applyFallback(c, options.fallbackRules)
       : undefined;
-    return fallback ?? options.routing.markNoMatch(c.req.raw, c.newResponse('Not Found', 404));
+    return fallback ?? c.newResponse('Not Found', 404);
   };
 }

@@ -72,7 +72,8 @@ export default (_c, next) => next();`,
     "const account = ['/account']; export const paths = account;",
     "export { paths } from './elsewhere';",
     "export const paths = [...['/account']];",
-    "export const paths = ['!/account/**'];",
+    "export const paths = ['/**', '!account'];",
+    "export const paths = ['/**', '!!/account'];",
     "export const paths = ['/account/**/settings'];",
     "export const paths = ['/account/../admin'];",
     "export const paths = ['/account?query'];",
@@ -81,6 +82,19 @@ export default (_c, next) => next();`,
     await createFile('middleware/02.scoped.ts', source);
     expect((await scanRoutes(TMP)).middlewareDiagnostic).toContain(
       "middleware: 'middleware/02.scoped.ts' must declare paths",
+    );
+  });
+
+  it('reads paths that a middleware file leaves out, and asks for one that it covers', async () => {
+    await createFile(
+      'middleware/01.a.ts',
+      `export const paths = ['/**', '!/assets/**', '!/users/[id]'];`,
+    );
+    const [scoped] = (await scanRoutes(TMP)).middleware;
+    expect(scoped.paths).toEqual(['/**', '!/assets/**', '!/users/[id]']);
+    await createFile('middleware/01.a.ts', `export const paths = ['!/assets/**'];`);
+    expect((await scanRoutes(TMP)).middlewareDiagnostic).toBe(
+      "middleware: 'middleware/01.a.ts' only leaves paths out, so it covers none. Add the paths it covers, such as `export const paths = ['/**', '!/assets/**']`.",
     );
   });
 

@@ -1342,9 +1342,7 @@ function parseEmailFrom(value: unknown): void {
 
 /**
  * Whether the build writes and the app serves precompressed client assets.
- * Deno is left out: Hono's Deno `serveStatic` (`hono/deno` 4.13.23, `@hono/deno` 1.0.3)
- * leaves the uncompressed file open each time it sends a precompressed copy instead,
- * so file descriptors run out.
+ * Deno is left out, because nobody has tried Void's file handler with compressed copies there.
  */
 export function precompressesAssets(config: Pick<VoidConfig, 'target' | 'precompress'>): boolean {
   return (config.target === 'node' || config.target === 'bun') && config.precompress !== false;

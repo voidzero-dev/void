@@ -69,6 +69,7 @@ dist/
   ssr/
     app.js       ← Hono app with static asset middleware (default export)
     index.js     ← imports app.js and starts the HTTP server
+    void-files.js ← the files in client/ with their cache headers
   client/        ← static assets (pages mode only)
     .vite/manifest.json
     assets/
@@ -79,6 +80,8 @@ dist/
 - **`index.js`:** imports `app.js` and starts the server. This is what you run in production.
 
 For Node.js and Bun, the build stores Brotli and gzip copies of client assets in `dist/ssr/.void-precompressed`. Keep that directory when you deploy the server so it can send compressed assets to clients that accept them. If a CDN or reverse proxy already compresses responses, set [`precompress`](../reference/config.md#precompress) to `false` to skip this build step.
+
+The server reads `void-files.js` when it starts and adds files that you put in `dist/client` after the build. Browsers keep hashed files for a year and ask again for others, which get `304` when they haven't changed. Files that no `middleware/` file covers skip your app.
 
 `vite preview` also uses `app.js` to serve your built app locally.
 

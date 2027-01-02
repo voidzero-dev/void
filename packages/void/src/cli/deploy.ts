@@ -484,19 +484,14 @@ async function runManagedDeploy(
               Boolean(options?.dir),
             ),
           },
-          options?.skipBuild,
-          gitMetadata,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          voidConfig.routing,
-          cliLog,
-          assertCloudflareBindingsProvided,
-          undefined,
-          undefined,
-          undefined,
-          subdomains,
+          {
+            skipBuild: options?.skipBuild,
+            gitMetadata,
+            routing: voidConfig.routing,
+            cliLog,
+            assertCloudflareBindingsProvided,
+            subdomains,
+          },
         );
       } else {
         await runFullDeploy(

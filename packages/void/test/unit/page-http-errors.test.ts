@@ -36,7 +36,7 @@ function fixture({
 } = {}) {
   const app = new Hono<{ Variables: { shared: Record<string, unknown> } }>();
   const fallback = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }).onError;
-  app.onError(createPageErrorHandler(matchedRoutes, fallback));
+  app.onError(createPageErrorHandler(matchedRoutes, fallback, { answers: () => false }));
   const loader = vi.fn(() => ({ ok: true }));
   const moduleLoad = vi.fn();
   const failure = vi.fn(fail);
@@ -223,6 +223,7 @@ describe('Pages HTTP error recovery compatibility', () => {
       createPageErrorHandler(
         matchedRoutes,
         createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }).onError,
+        { answers: () => false },
       ),
     );
     app.use(async (_c, next) => {

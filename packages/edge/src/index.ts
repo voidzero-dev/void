@@ -13,7 +13,40 @@ export {
   type ProjectZeroTrustRouting,
 } from './access.ts';
 export {
+  deployFileRedirects,
+  deployFileUrls,
+  findDeployFile,
+  FINGERPRINTED_CACHE_CONTROL,
+  hasFilePath,
+  namedFileUrl,
+  isInFolder,
+  PUBLIC_FILE_CACHE_CONTROL,
+  resolveDeployFiles,
+  resolveHeaderRules,
+  type DeployFileList,
+  type DeployFileMatch,
+  type FilePolicy,
+} from './deploy-files.ts';
+export { decodeFilePath, encodeFilePath } from './file-path.ts';
+export {
+  anyMiddlewareMatcher,
+  EVERY_PATH,
+  middlewarePathMatcher,
+  type MiddlewarePathList,
+} from './middleware-paths.ts';
+export {
+  fetchMissingPathPage,
+  isApiPath,
+  replaceNotFound,
+  requestsMissingPage,
+  requestsPage,
+  type MissingPathPages,
+} from './missing-path.ts';
+export {
+  allowsHeaderRule,
   buildHeaders,
+  OTHER_CACHE_POLICY_HEADERS,
+  replaceCachePolicy,
   hasProtectedPageActionContentType,
   isPageActionResult,
   isStaleBuild,
@@ -29,6 +62,7 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
+  STORED_PAGE_PATH,
   VoidHeader,
   type VoidHeaderDirection,
   type VoidHeaderLevel,
@@ -37,13 +71,16 @@ export {
 export {
   applyHeaderRules,
   parseClearSiteData,
+  platformHeaderRules,
   sanitizeClearSiteData,
   type ClearSiteDataMember,
   type HeaderRule,
   type HeaderRulePolicy,
 } from './headers.ts';
 export {
+  compileHeaderPattern,
   compilePattern,
+  matchHeaderPattern,
   matchLiteralPattern,
   matchPattern,
   matchPatternCaptures,
@@ -51,10 +88,14 @@ export {
   substituteParams,
   type CompiledPattern,
 } from './pattern.ts';
+export { findSharedPaths } from './shared-paths.ts';
 export {
   applyRoutingRules,
+  resolveRewrite,
+  sendsNamedFile,
   mergeQueryIntoLocation,
   type RedirectRule,
+  type RewriteResult,
   type RoutingRuleResult,
 } from './routing-rules.ts';
 export {

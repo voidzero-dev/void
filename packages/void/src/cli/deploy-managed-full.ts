@@ -8,6 +8,7 @@ import {
   hasDocumentRoutes as routeScanHasDocumentRoutes,
   resolveAssetConfig,
 } from '../asset-routing.ts';
+import { readHashedAssetsPrefix } from '../client-asset-manifest.ts';
 import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectRevalidate } from '../isr-config.ts';
@@ -28,6 +29,7 @@ import {
   sandboxImageNames,
 } from '../sandbox/config.ts';
 import { deployedAppCalls } from '../shared/built-app-calls.ts';
+import { listPageMiddleware, readBuiltMiddleware } from '../shared/built-middleware.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -38,6 +40,7 @@ import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient, ProjectSubdomains } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import {
+  resolveDeployedAssetConfig,
   resolveFullDeployBuildCommand,
   log,
   resolveManagedSandboxConfig,
@@ -65,6 +68,7 @@ import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
 import { resolveManagedCloudflareSettings } from './managed-cloudflare-support.ts';
+import { noteMiddlewareStarts, warnSkippedMiddleware } from './middleware-note.ts';
 import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
@@ -74,7 +78,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { AssetConfig, DeployManifest } from './types.ts';
+import type { DeployManifest } from './types.ts';
 import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
@@ -188,24 +192,7 @@ export async function runFullDeploy(
   const distDir = resolveDistDir(root, fwPreset, frameworkBuildCmd);
   const workerDirName = resolveWorkerDirName(distDir, fwPreset, frameworkBuildCmd);
 
-  // Detect non-default assetsDir from Vite client manifest for _headers generation
-  let assetsPrefix = 'assets';
-  const clientManifestPath = join(distDir, 'client', '.vite', 'manifest.json');
-  if (existsSync(clientManifestPath)) {
-    const manifest = JSON.parse(readFileSync(clientManifestPath, 'utf8')) as Record<
-      string,
-      { file?: string }
-    >;
-    for (const entry of Object.values(manifest)) {
-      if (entry.file?.includes('/')) {
-        const dir = entry.file.slice(0, entry.file.indexOf('/'));
-        if (dir !== 'assets') {
-          assetsPrefix = dir;
-        }
-        break;
-      }
-    }
-  }
+  const outputDir = join(distDir, 'client');
 
   // Class A framework mode, detected by runDeploy.
   const isFrameworkMode = detected !== null && detected !== undefined;
@@ -328,20 +315,19 @@ export async function runFullDeploy(
           outputDir: clientDir,
           appType: 'static',
         },
-        true,
-        gitMetadata,
-        assetsPrefix,
-        headerRules,
-        redirectRules,
-        fallbackRules,
-        // Rules were already merged above.
-        undefined,
-        cliLog,
-        assertCloudflareBindingsProvided,
-        voidConfig.routing?.notFound,
-        voidConfig.routing?.alwaysUseHttps,
-        progress,
-        subdomains,
+        {
+          skipBuild: true,
+          gitMetadata,
+          headerRules,
+          redirectRules,
+          fallbackRules,
+          cliLog,
+          assertCloudflareBindingsProvided,
+          notFound: voidConfig.routing?.notFound,
+          alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
+          progress,
+          subdomains,
+        },
       );
     }
   }
@@ -413,7 +399,8 @@ export async function runFullDeploy(
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
-  const assetConfig: AssetConfig = resolveAssetConfig({
+  const sendsFilesFirst = !isFrameworkMode && (await client.sendsFilesFirst());
+  const assetInputs = {
     isSsr,
     hasPages,
     hasApiRoutes,
@@ -423,7 +410,32 @@ export async function runFullDeploy(
     authEnabled,
     liveEnabled: liveConfig !== undefined,
     notFound: voidConfig.routing?.notFound,
-  });
+  };
+  // A framework's build has settings for Cloudflare, which a platform doesn't take.
+  const assetConfig = isFrameworkMode
+    ? resolveAssetConfig(assetInputs)
+    : resolveDeployedAssetConfig(join(distDir, workerDirName), sendsFilesFirst, assetInputs);
+
+  const builtMiddleware = isFrameworkMode
+    ? undefined
+    : readBuiltMiddleware(join(distDir, workerDirName));
+  if (!isFrameworkMode) {
+    const deployed = {
+      scan: routeScan,
+      config: voidConfig,
+      clientDir: outputDir,
+      runsForStoredPages: sendsFilesFirst,
+    };
+    const note =
+      builtMiddleware && noteMiddlewareStarts({ ...deployed, middleware: builtMiddleware });
+    if (note) {
+      log.info(note);
+    }
+    const warning = warnSkippedMiddleware({ ...deployed, middleware: builtMiddleware });
+    if (warning) {
+      log.warn(warning);
+    }
+  }
 
   // Preflight: hash assets and check which ones changed. The upload reads
   // the needed ones from `assetPaths` and checks they still match.
@@ -485,15 +497,17 @@ export async function runFullDeploy(
       ssr: isSsr || hasRoutes || hasMiddleware || hasWebSockets || authEnabled,
       framework: isFrameworkMode ? detected.name : undefined,
       revalidate,
+      pageMiddleware: builtMiddleware && listPageMiddleware(builtMiddleware),
       vars: voidConfig.worker?.vars,
       queues,
       prerender: uniquePrerenderPaths,
       assetConfig,
       options: voidPackageOptions,
-      hashedAssetsPrefix: assetsPrefix,
+      hashedAssetsPrefix: readHashedAssetsPrefix(clientDir),
       headerRules,
       redirectRules,
       fallbackRules,
+      sendsFilesFirst,
       dialect,
       webSockets,
       durableObjects: analysis.durableObjects,

@@ -83,12 +83,16 @@ const MANIFEST_VERSIONS: ManifestVersions<UnversionedManifest> = {
   revalidateQueryAllowlist: 3,
   pages: { pattern: 3, revalidate: 3 },
   pathRevalidate: 3,
+  // A platform that ignores it sends stored pages without middleware, as before it was added.
+  pageMiddleware: 3,
   prerender: 3,
   assetConfig: { not_found_handling: 3, html_handling: 3, run_worker_first: 3 },
   vars: 3,
   workerMain: 3,
   compatibilityDate: 3,
   compatibilityFlags: 3,
+  // A platform that ignores it treats every deployment the same way.
+  filesFirst: 3,
   hashedAssetsPrefix: 3,
   headerRules: { pattern: 3, headers: 3 },
   redirectRules: ROUTING_RULE_VERSIONS,

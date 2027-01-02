@@ -31,6 +31,7 @@ A request to `/docs/getting-started` serves `/en/docs/getting-started`. Other lo
 - `*` matches any characters, including `/`. Use `:splat` in the destination for the matched portion.
 - The first matching rule wins. Put specific patterns before catch-all patterns.
 - Rewrites run before static assets and application routes.
+- A rule that names an HTML file, such as `/about.html`, sends that file. Middleware that covers only `/about` doesn't run for it.
 - With [`routing.typedRoutes`](../../reference/config.md#routing-typedroutes), links accept the URLs a source matches, such as `/~ada` for `/~:username`.
 
 ## Programmatic rewrites in middleware
@@ -55,6 +56,8 @@ if (c.isRewritten()) return next();
 ```
 
 Keep access checks on any destination that needs them.
+
+The [header rules](./headers.md) of both paths apply. If the destination doesn't exist, its [fallbacks](#fallbacks) apply, and not those of the requested path.
 
 A destination without `?` preserves the incoming query string. `c.rewrite('/search')` keeps `?q=...`, while `c.rewrite('/search?q=all')` replaces it.
 
@@ -93,7 +96,11 @@ export default defineConfig({
 
 Use a fallback for a client-side router or a default-locale catch-all. An intentional `404` from a Void route remains a `404`. For third-party frameworks, fallbacks can also replace the framework's `404` response.
 
-SPAs fall back to `/index.html` after any custom fallback rules.
+The visitor gets the response that a request for the destination would get, including its middleware and [header rules](./headers.md).
+
+An SPA sends its `index.html` when no fallback matches.
+
+A missing file in the build's own folder, such as `/assets/old.js`, is a `404` even if a fallback matches it. A browser would otherwise get a page in place of a script.
 
 ## `_redirects` file
 

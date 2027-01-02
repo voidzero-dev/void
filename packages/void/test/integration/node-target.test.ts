@@ -19,7 +19,8 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 let DEV_BASE: string;
 let PROD_BASE: string;
 
-// The file has the route's path, so the server would send it if it took the 404 for a miss.
+// A file comes before the route at its path, so only a rewrite gets the route's 404 there. The server
+// would send the file if it took that 404 for a miss.
 async function writeMissingItemRoute(root: string): Promise<void> {
   await mkdir(join(root, 'routes/api/items'), { recursive: true });
   await writeFile(
@@ -38,8 +39,9 @@ export const GET = defineHandler((c) => {
     join(root, 'middleware/fallback.ts'),
     `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
+  if (c.req.path === '/api/items/test.json') return c.rewrite('/api/items/9');
   await next();
-  if (c.req.path !== '/api/items/restored.json') return;
+  if (c.req.path !== '/api/items/restored') return;
   const original = c.res;
   c.res = await c.rewrite('/missing-backup');
   if (c.res.status === 404) c.res = original;
@@ -47,23 +49,22 @@ export default defineMiddleware(async (c, next) => {
 `,
   );
   await mkdir(join(root, 'public/api/items'), { recursive: true });
-  await writeFile(join(root, 'public/api/items/restored.json'), '{"stale":true}');
   await writeFile(join(root, 'public/api/items/test.json'), '{"stale":true}');
 }
 
 async function expectMissingItems(base: string): Promise<void> {
   // The runtime copies a request to delete a header such as `Void-Access-Email`.
-  for (const [id, headers] of [
-    ['7', {}],
-    ['test.json', {}],
-    ['restored.json', {}],
-    ['8', { 'void-access-email': 'ceo@example.com' }],
+  for (const [id, missing, headers] of [
+    ['7', '7', {}],
+    ['test.json', '9', {}],
+    ['restored', 'restored', {}],
+    ['8', '8', { 'void-access-email': 'ceo@example.com' }],
   ] as const) {
     const response = await fetch(`${base}/api/items/${id}`, { headers });
     expect(response.status, id).toBe(404);
     expect(response.headers.get('x-route'), id).toBe('yes');
     expect(response.headers.getSetCookie(), id).toEqual(['seen=1']);
-    expect(await response.json(), id).toEqual({ missing: id });
+    expect(await response.json(), id).toEqual({ missing });
   }
 }
 
@@ -142,6 +143,15 @@ describe('playground/node-app dev', () => {
   });
 });
 
+const PRERENDERED_SLUGS = ['plain', 'a b?c#d', 'a%b', '%20', 'café', 'a*b', '?', '%3F', '%25'];
+
+function prerenderedPage(slug: string) {
+  const path = buildPrerenderPath('/assets/prerender/:slug', { slug }, 'pages/[slug].server.ts', 0);
+  const data = { component: 'prerender', props: { slug }, url: path };
+  const html = `<script id="__VOID_PAGE_DATA__" type="application/json">${JSON.stringify(data)}</script>`;
+  return { path, data, html };
+}
+
 const authoredArchive = gzipSync('An existing public download');
 
 describe('playground/node-app build + production', () => {
@@ -162,6 +172,28 @@ describe('playground/node-app build + production', () => {
       maxBuffer: 10 * 1024 * 1024,
     });
     expect(build.status, `${build.stdout ?? ''}${build.stderr ?? ''}`).toBe(0);
+
+    // The server lists what is in dist/client when it starts.
+    const pages = new Map(
+      PRERENDERED_SLUGS.map((slug) => {
+        const { path, html } = prerenderedPage(slug);
+        return [path, html] as const;
+      }),
+    );
+    expect(
+      await renderPrerenderPaths(
+        [...pages.keys()],
+        join(playground.root, 'dist/client'),
+        async (path) => new Response(pages.get(path)),
+        undefined,
+        undefined,
+        'node',
+      ),
+    ).toEqual({ rendered: [...pages.keys()], failed: [] });
+    // Windows can't store these characters, and a build there may run on another system.
+    const names = await readdir(join(playground.root, 'dist/client/assets/prerender'));
+    expect(names).toContain('a b%3Fc#d.html');
+    expect(names.filter((name) => /["*:<>?\\|]/.test(name))).toEqual([]);
 
     const server = await startServer((port) => {
       child = spawnTestServer('node', ['dist/ssr/index.js'], {
@@ -281,27 +313,10 @@ describe('playground/node-app build + production', () => {
     );
   });
 
-  it.each(['plain', 'a b?c#d', 'a%b', '%20', 'café'])(
+  it.each(PRERENDERED_SLUGS)(
     'serves prerendered HTML and page data for parameter %j',
     async (slug) => {
-      const path = buildPrerenderPath(
-        '/assets/prerender/:slug',
-        { slug },
-        'pages/[slug].server.ts',
-        0,
-      );
-      const data = { component: 'prerender', props: { slug }, url: path };
-      const html = `<script id="__VOID_PAGE_DATA__" type="application/json">${JSON.stringify(data)}</script>`;
-      const result = await renderPrerenderPaths(
-        [path],
-        join(playground.root, 'dist/client'),
-        async () => new Response(html),
-        undefined,
-        undefined,
-        'node',
-      );
-      expect(result).toEqual({ rendered: [path], failed: [] });
-
+      const { path, data, html } = prerenderedPage(slug);
       const document = await fetch(`${PROD_BASE}${path}.html`);
       expect(document.status).toBe(200);
       expect(await document.text()).toBe(html);

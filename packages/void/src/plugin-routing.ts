@@ -1,18 +1,11 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { appCallDevUrlVariable } from '@void/deploy-core';
 import type { SandboxInstanceType } from '@void/deploy-core';
-import { isClientManifest } from '@void/edge';
+import { EVERY_PATH, matchHeaderPattern } from '@void/edge';
+import MagicString from 'magic-string';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
 import {
@@ -28,21 +21,37 @@ import type {
   Rolldown,
   RunnableDevEnvironment,
 } from 'vite';
+import {
+  createAppFileList,
+  FILE_LIST_MODULE,
+  FILE_LIST_OUTPUT,
+  findPathConflict,
+  findSocketFiles,
+  findUncheckedFiles,
+  findBuildFolder,
+  listPublicFiles,
+  renderFileListModule,
+} from './app-files.ts';
+import type { AppFile, FileOwner } from './app-files.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
 import type { AssetRoutingPolicy } from './asset-routing.ts';
-import { isGeneratedAssetHeaders, resolveAssetWorkerBypass } from './asset-worker-bypass.ts';
 import {
   AUTH_CONFIG_ENVIRONMENT,
   loadVoidAuthConfig,
   viteAuthConfigImporter,
 } from './auth/config.ts';
-import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
+import { lintRoutingPhases, mergeRoutingRules, writeCloudflareHeaders } from './cli/headers.ts';
 import { readProjectConfig } from './cli/project.ts';
 import type { AssetConfig } from './cli/types.ts';
-import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
-import type { ClientAsset } from './client-asset-manifest.ts';
+import {
+  listFingerprintedFiles,
+  markFingerprintedFiles,
+  readMarkedFiles,
+  recordClientBuildFiles,
+} from './client-asset-manifest.ts';
+import { planCloudflareFiles } from './cloudflare-files.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
@@ -82,14 +91,17 @@ import type { ScanResult } from './router/scan.ts';
 import { isWebSocketPatternFile } from './router/websocket.ts';
 import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import type { AppFileList } from './runtime/routing/files.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
+import { withTrailingSlash } from './shared/built-middleware.ts';
+import type { BuiltMiddleware } from './shared/built-middleware.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
-import { collectFiles } from './shared/collect-files.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { isDeclarationFile } from './shared/file-extensions.ts';
 import { readModuleExports } from './shared/module-exports.ts';
+import { readPortableFileName } from './shared/portable-file-name.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
 import {
   validateSsrEntries,
@@ -113,14 +125,20 @@ const PAGE_VIRTUAL_MODULE_IDS = [
 ];
 // Rolldown resolveId hook filters currently require RegExp for `id`.
 const RESOLVE_ID_FILTER =
-  /^(virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/(apps|handler|queues))?)$/;
+  /^(virtual:void-(routes|files|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)|void(\/client(\/(react|vue|svelte|solid))?|\/(apps|handler|queues))?)$/;
 const LOAD_ID_FILTER =
-  /^virtual:void-(routes|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
+  /^virtual:void-(routes|files|client-worker(?::(react|vue|svelte|solid))?|client-browser(?::(react|vue|svelte|solid))?)$/;
 
-type RoutingPluginApi = {
+export type RoutingPluginApi = {
   /** Which apps the compiled route table lets call this one. */
   appCallGate(): BuiltAppCalls | undefined;
-  finalizeCloudflareAssets(clientDir: string, assetsDir: string, assets: AssetConfig): void;
+  /** The middleware in the compiled route table. */
+  builtMiddleware(): BuiltMiddleware | undefined;
+  /**
+   * Writes the complete file list into each folder with a copy of the built server. A native
+   * Cloudflare build also passes the Worker's asset settings, which get the rules made from it.
+   */
+  finalizeFileList(clientDir: string, serverDirs: Array<string>, assets?: AssetConfig): void;
 };
 
 type RoutingPluginOptions = {
@@ -229,9 +247,11 @@ function isInDirectory(path: string, directory: string): boolean {
  * second React, and fails with "Cannot read properties of null (reading 'useContext')".
  */
 function invalidateRouteModule(environment: DevEnvironment): void {
-  const module = environment.moduleGraph.getModuleById(VIRTUAL_ROUTES_ID);
-  if (module) {
-    environment.moduleGraph.invalidateModule(module);
+  for (const id of [VIRTUAL_ROUTES_ID, FILE_LIST_MODULE]) {
+    const module = environment.moduleGraph.getModuleById(id);
+    if (module) {
+      environment.moduleGraph.invalidateModule(module);
+    }
   }
 }
 
@@ -405,6 +425,10 @@ export function routingPlugin(
   }
   const runtimeEmailPath = resolveFile('#self/email');
   let cspBuildWarned = false;
+  const authoredHtmlHandling = readConfig(root).cloudflare?.assets?.html_handling;
+  /** The setting that the build is deployed with. Only a Worker of the user's own account has it. */
+  const htmlHandling = (): AssetConfig['html_handling'] =>
+    options.target || compileOptions.managedDispatch ? undefined : authoredHtmlHandling;
   const compileOptions: CompileOptions = {
     trailingSlash: options.routing?.trailingSlash,
     runtimeEnvPath: resolveFile('#self/_env'),
@@ -424,16 +448,16 @@ export function routingPlugin(
     explicitPrerenderPaths: options.prerenderPaths,
     bindingNames: options.bindingNames,
     csp: options.csp || undefined,
+    fileListModule: FILE_LIST_MODULE,
   };
 
-  // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
+  // Vite's defaults until `configResolved` reads the real values; null when `publicDir: false`.
+  let assetsDir = 'assets';
   let publicDir: string | null = join(root, 'public');
-  let cacheControlPatterns: Array<string>;
   function reloadFileRules(): void {
     // Config rules still apply without a public dir, and stale preload rules are cleared.
     const merged = mergeRoutingRules({ dir: publicDir, routing: options.routing });
     lintRoutingPhases(merged);
-    cacheControlPatterns = merged.cacheControlPatterns;
     compileOptions.headerRules = merged.headerRules.length > 0 ? merged.headerRules : undefined;
     compileOptions.redirectRules =
       merged.redirectRules.length > 0 ? merged.redirectRules : undefined;
@@ -690,6 +714,21 @@ export function routingPlugin(
     return { ...(gate ?? { callers: {}, appCallRoutes: [] }), webSockets };
   }
 
+  function compiledMiddleware(): BuiltMiddleware | undefined {
+    if (!scan) {
+      return undefined;
+    }
+    return {
+      files: scan.middleware.map(({ filePath, paths: covered }) => ({
+        file: paths.sourceRelative(`middleware/${filePath}`),
+        ...(covered && { paths: covered }),
+      })),
+      guarded: fileOwners().flatMap(({ pattern, ownMiddleware }) =>
+        ownMiddleware ? [pattern] : [],
+      ),
+    };
+  }
+
   function resolveCurrentAssetRoutingPolicy(): AssetRoutingPolicy {
     const { pages, routes, websockets = [], middleware } = completedScan();
     return resolveAssetRoutingPolicy({
@@ -707,140 +746,293 @@ export function routingPlugin(
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       notFound: options.routing?.notFound,
-      edgeRules: compileOptions.managedDispatch
-        ? undefined
-        : {
-            headerRules: compileOptions.headerRules,
-            redirectRules: compileOptions.redirectRules,
-            fallbackRules: compileOptions.fallbackRules,
-            alwaysUseHttps: options.routing?.alwaysUseHttps,
-          },
+      native: !compileOptions.managedDispatch,
     });
   }
 
   // Immutable files stamped into the current client build's manifest.
-  let clientAssets: Array<ClientAsset> = [];
+  let clientAssets: Array<string> = [];
   let clientManifestPath: string | undefined;
-  let emittedFiles: Set<string> | undefined;
+  let bundleFiles = new Set<string>();
+  /** Vite builds each Web Worker apart. The client build gets its files without the marks. */
+  const fingerprintedWorkerFiles = new Set<string>();
 
-  // A negative rule also bypasses the Worker on a miss. Only include files
-  // present in both the current public directory and the deployable output.
-  function* copiedPublicFiles(isDeployed: (file: string) => boolean) {
+  const routeSource = (filePath: string) => paths.sourceRelative(`routes/${filePath}`);
+  const pageSource = (filePath: string) => paths.sourceRelative(`pages/${filePath}`);
+
+  /** The routes and pages in the order that the app tries them. */
+  function fileOwners(): Array<FileOwner> {
+    const { routes, websockets = [], pages } = completedScan();
+    return [
+      ...websockets.map(({ pattern, filePath, allowApps }) => ({
+        pattern,
+        source: routeSource(filePath),
+        // With `allowApps`, the route turns away everyone but those apps, whatever they ask for.
+        ...(allowApps
+          ? { answersGet: true, ownMiddleware: 'named' as const }
+          : { answersGet: false }),
+      })),
+      ...routes.map(({ pattern, filePath, methods, ownMiddleware }) => ({
+        pattern,
+        source: routeSource(filePath),
+        answersGet: methods.length === 0 || methods.includes('GET'),
+        // A `_middleware` file is sure to run. A helper that makes the handler can still hide a check.
+        ownMiddleware:
+          ownMiddleware ??
+          ((directoryMiddleware?.chains[filePath]?.length ?? 0) > 0 ? 'named' : undefined),
+      })),
+      ...pages.pages.map(({ pattern, componentPath, ownMiddleware }) => ({
+        pattern,
+        source: pageSource(componentPath),
+        answersGet: true,
+        ownMiddleware,
+      })),
+    ];
+  }
+
+  /** The files in `public/` that a deploy sends. */
+  function publicFiles(): Array<AppFile> {
     const dir = publicDir;
-    if (!emittedFiles || !dir || !existsSync(dir)) {
-      return;
+    // A Node.js build of an app without pages has no client output to copy them to.
+    const isCopied =
+      compileOptions.dev ||
+      (resolvedConfig?.environments?.client?.build.copyPublicDir !== false &&
+        (!options.target || existsSync(pagesDir)));
+    if (!dir || !isCopied || !existsSync(dir)) {
+      return [];
     }
-    // Give root files like favicon.ico priority over large nested directories.
-    const files = collectFiles(dir).map((source) => relative(dir, source));
-    files.sort(
-      (a, b) => Number(a.includes('/')) - Number(b.includes('/')) || (a < b ? -1 : a > b ? 1 : 0),
+    const ignored = cloudflareAssetIgnore(dir);
+    return listPublicFiles(dir)
+      .filter((path) => !ignored.ignores(path.slice(1)))
+      .map((path) => ({
+        path,
+        source: relative(root, dir) + path,
+        fingerprinted: false,
+        built: false,
+      }));
+  }
+
+  /** The rules for files. `dir` has the `_headers` file that counts: a build command can change it. */
+  function fileRules(dir: string | null) {
+    const { headerRules, revalidatedPatterns } = mergeRoutingRules({
+      dir,
+      routing: options.routing,
+    });
+    return {
+      headerRules,
+      isRevalidated: (path: string) =>
+        revalidatedPatterns.some((pattern) => matchHeaderPattern(pattern, path)),
+    };
+  }
+
+  function appFileList(
+    files: Array<AppFile>,
+    buildFolder: string | undefined,
+    { headerRules, isRevalidated }: ReturnType<typeof fileRules>,
+    internal: ReadonlyArray<string> = [],
+  ): AppFileList {
+    const list = createAppFileList({
+      files,
+      buildFolder,
+      owners: fileOwners(),
+      // A platform applies the rules itself.
+      headerRules: compileOptions.managedDispatch ? [] : headerRules,
+      htmlHandling: htmlHandling(),
+      revalidated: isRevalidated,
+      omitFingerprinted: !options.target,
+    });
+    const notFoundPages = [...files.map(({ path }) => path), ...internal].filter((path) =>
+      path.endsWith('/404.html'),
     );
-    for (const file of files) {
-      if (!emittedFiles.has(file) && isDeployed(file)) {
-        yield file;
+    return options.routing?.notFound === '404-page' ? { ...list, notFoundPages } : list;
+  }
+
+  /** What the route table knows before the client build, and all it needs in dev. */
+  function initialFileList(): AppFileList {
+    const folder = join('/', assetsDir, '/');
+    return appFileList(publicFiles(), folder === '/' ? undefined : folder, fileRules(publicDir));
+  }
+
+  function assertPublicFilesFit(): void {
+    const conflict = findPathConflict(publicFiles(), fileOwners(), htmlHandling());
+    if (conflict) {
+      throw new Error(conflict);
+    }
+  }
+
+  const warnedFiles = new Set<string>();
+  /** A build that renders pages lists its files again after that, so a line is printed once. */
+  function warnUncheckedFiles(files: ReadonlyArray<AppFile>, buildFolder?: string): void {
+    for (const line of findUncheckedFiles(files, fileOwners(), buildFolder, htmlHandling())) {
+      if (!warnedFiles.has(line)) {
+        warnedFiles.add(line);
+        (resolvedConfig?.logger ?? console).warn(`[void] ${line}`);
       }
     }
   }
 
-  // A writeBundle hook can remove files or change the manifest after stamping.
-  // Only the intersection of the original and final immutable files is safe.
-  function deployableClientAssets(clientDir: string, isDeployed: (file: string) => boolean) {
-    if (!clientManifestPath || clientAssets.length === 0) {
-      return [];
+  function finalizeFileList(
+    clientDir: string,
+    serverDirs: Array<string>,
+    assets?: AssetConfig,
+  ): void {
+    if (!scan || resolvedConfig?.command !== 'build') {
+      return;
     }
-    let manifest: unknown;
-    try {
-      manifest = JSON.parse(readFileSync(join(clientDir, clientManifestPath), 'utf8'));
-    } catch {
-      return [];
+    const ignored = cloudflareAssetIgnore(clientDir);
+    const isDeployed = (file: string) => !ignored.ignores(file);
+    const copied = new Map(publicFiles().map((file) => [file.path, file]));
+    // A `writeBundle` hook can change the manifest or a file after the build marked it.
+    const marked = clientManifestPath && readMarkedFiles(clientDir, clientManifestPath);
+    const fingerprinted = new Set([
+      ...clientAssets.map((file) => `/${file}`).filter((path) => !marked || marked.has(path)),
+      ...[...fingerprintedWorkerFiles].map((file) => `/${file}`),
+    ]);
+    const ownsRoot = fileOwners().some(({ pattern }) => pattern === '/');
+    const files: Array<AppFile> = [];
+    const internal: Array<string> = [];
+    const leftOut: Array<string> = [];
+    const portableNames: Record<string, string> = {};
+    for (const name of existsSync(clientDir) ? listPublicFiles(clientDir) : []) {
+      if (!isDeployed(name.slice(1))) {
+        leftOut.push(name);
+        continue;
+      }
+      const built = bundleFiles.has(name.slice(1));
+      // Prerendered files for Node.js, Bun and Deno are written with `portableFileName()`.
+      const path =
+        options.target && !built && !copied.has(name) ? readPortableFileName(name) : name;
+      if (path !== name) {
+        portableNames[path] = name;
+      }
+      if (
+        !copied.has(path) &&
+        // The build's records are for the app. HTML that no build step emitted was rendered from a
+        // page. An SPA's `index.html` is its shell, which answers where nothing else does.
+        (path.startsWith('/.vite/') ||
+          (!built && path.endsWith('.html')) ||
+          (ownsRoot && path === '/index.html'))
+      ) {
+        internal.push(path);
+        continue;
+      }
+      files.push(
+        copied.get(path) ?? {
+          path,
+          source: `${relative(root, clientDir)}${path}, which a build plugin wrote`,
+          fingerprinted: fingerprinted.has(path),
+          built,
+        },
+      );
     }
-    if (!isClientManifest(manifest)) {
-      return [];
+    const conflict = findPathConflict(files, fileOwners(), htmlHandling());
+    if (conflict) {
+      throw new Error(conflict);
     }
-    const immutable = new Set(
-      Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? []),
-    );
-    return clientAssets.filter(({ file }) => immutable.has(file) && isDeployed(file));
+    const buildFolder = findBuildFolder(files, assetsDir);
+    warnUncheckedFiles(files, buildFolder);
+    recordClientBuildFiles(clientDir, {
+      fingerprinted: new Set(files.flatMap((file) => (file.fingerprinted ? [file.path] : []))),
+      buildFolder,
+    });
+    const rules = fileRules(clientDir);
+    const list: AppFileList = {
+      ...appFileList(files, buildFolder, rules, internal),
+      // Only Node.js, Bun and Deno read the folder themselves.
+      ...(options.target && { internal, ignored: leftOut }),
+      ...(Object.keys(portableNames).length > 0 && { portableNames }),
+    };
+    for (const dir of serverDirs) {
+      const output = join(dir, FILE_LIST_OUTPUT);
+      if (existsSync(output)) {
+        writeFileSync(output, renderFileListModule(list));
+      }
+    }
+    if (assets) {
+      const managed = compileOptions.managedDispatch === true;
+      // A deploy can use this build again, and then has to send files as the build expects.
+      assets.html_handling = htmlHandling();
+      const paths = appFirstPatterns(internal);
+      const plan = planCloudflareFiles({
+        files: [
+          ...files.map(({ path, fingerprinted }) => ({
+            path,
+            fingerprinted: fingerprinted && !rules.isRevalidated(path),
+          })),
+          ...internal.flatMap((path) =>
+            path.endsWith('.html') ? [{ path, fingerprinted: false }] : [],
+          ),
+        ],
+        // A platform has the header rules, redirects and rewrites itself.
+        headerRules: managed ? [] : rules.headerRules,
+        htmlHandling: htmlHandling(),
+        middleware: paths.middleware,
+        appFirst: [
+          ...paths.appFirst,
+          // A platform answers a missing file of the build itself. `void deploy --skip-build` can also
+          // use a build for Cloudflare, so every build says which routes and pages are in the folder.
+          ...(list.buildFolder?.patterns ?? []),
+          ...(managed
+            ? assets.not_found_handling === 'none'
+              ? []
+              : ['/api', '/api/*']
+            : (compileOptions.redirectRules ?? []).map(({ source }) => source)),
+        ],
+        routed: [
+          ...(list.routed ?? []),
+          // Cloudflare and a platform would answer a WebSocket request with the file.
+          ...findSocketFiles(files, completedScan().websockets ?? [], htmlHandling()),
+        ],
+        buildFolder: list.buildFolder?.path,
+        httpFolder:
+          options.routing?.alwaysUseHttps && !managed ? (list.buildFolder?.path ?? '') : undefined,
+      });
+      if (plan.problem) {
+        (resolvedConfig?.logger ?? console).warn(`[void] ${plan.problem}`);
+      }
+      if (managed) {
+        assets.run_worker_first = [...plan.runWorkerFirst];
+        return;
+      }
+      const sendsHeaders = !cloudflareAssetIgnore(clientDir, { keepRoutingFiles: true }).ignores(
+        '_headers',
+      );
+      assets.run_worker_first = plan.headers && !sendsHeaders ? ['/**'] : [...plan.runWorkerFirst];
+      writeCloudflareHeaders(clientDir, plan.headers);
+    }
   }
 
-  // The bridge passes a fresh asset policy before it writes either Cloudflare output.
-  function finalizeCloudflareAssets(
-    clientDir: string,
-    assetsDir: string,
-    assets: AssetConfig,
-  ): void {
-    if (
-      !scan ||
-      options.target ||
-      resolvedConfig?.command !== 'build' ||
-      compileOptions.managedDispatch
-    ) {
-      return;
-    }
-    const headersPath = join(clientDir, '_headers');
-    const generatedHeaders = existsSync(headersPath);
-    if (generatedHeaders && !isGeneratedAssetHeaders(readFileSync(headersPath, 'utf8'))) {
-      return;
-    }
-    const { pages } = scan.pages;
-    const { middleware } = scan;
-    const hasMiddleware = middleware.length > 0;
-    const routePatterns = [...scan.routes, ...(scan.websockets ?? [])].map(
-      (route) => route.pattern,
-    );
-    // A page without a server module prerenders the HTML the Worker would
-    // render, so its file can answer.
-    const needsWorker = (page: (typeof pages)[number]) =>
-      page.serverPath !== null || !page.shouldPrerender || page.params.length > 0 || page.catchAll;
-    const revalidate = options.routing?.revalidate;
-    const ignored = cloudflareAssetIgnore(clientDir, { keepRoutingFiles: true });
-    const isDeployed = (file: string) =>
-      !ignored.ignores(file) &&
-      lstatSync(join(clientDir, file), { throwIfNoEntry: false })?.isFile() === true;
-    const canSetHeaders = !ignored.ignores('_headers');
-    const plan = resolveAssetWorkerBypass({
-      runWorkerFirst: assets.run_worker_first,
-      notFoundHandling: assets.not_found_handling,
-      base: resolvedConfig.base,
-      hasUnscopedMiddleware: middleware.some((file) => file.paths === undefined),
-      authEnabled: compileOptions.auth !== null,
-      liveEnabled: options.live !== undefined,
-      alwaysUseHttps: options.routing?.alwaysUseHttps === true,
-      headerRuleCount: compileOptions.headerRules?.length ?? 0,
-      redirectRuleCount: compileOptions.redirectRules?.length ?? 0,
-      fallbackRuleCount: compileOptions.fallbackRules?.length ?? 0,
-      publicEdgeFiles:
-        existsSync(join(clientDir, '_redirects')) ||
-        (publicDir !== null &&
-          (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects')))),
-      patterns: [
-        ...routePatterns,
-        ...middleware.flatMap((file) => file.paths ?? []),
-        ...pages.map((page) => page.pattern),
-        ...(options.prerenderPaths ?? []).filter((path) => typeof path === 'string'),
-        ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
+  /** The paths that the app must see before Cloudflare looks for their file. */
+  function appFirstPatterns(internal: Array<string>) {
+    const { middleware, pages, routes, websockets = [] } = completedScan();
+    // Sign-in and live updates change what a page renders, so its prerendered HTML can't answer.
+    const rendersForVisitor = compileOptions.auth !== null || options.live !== undefined;
+    const needsApp = (page: (typeof pages.pages)[number]) =>
+      rendersForVisitor ||
+      page.serverPath !== null ||
+      !page.shouldPrerender ||
+      page.params.length > 0 ||
+      page.catchAll;
+    return {
+      middleware: middleware.map(({ paths = EVERY_PATH }) => paths),
+      appFirst: [
+        // Only a prerendered page has a file. Routes come before pages, and `/proxy/*` also answers
+        // `/proxy`.
+        ...(output === 'static'
+          ? [
+              ...[...routes, ...websockets].map(({ pattern }) => pattern.replace(/\/\*$/, '/**')),
+              ...pages.pages
+                .filter(needsApp)
+                .flatMap(({ pattern }) =>
+                  options.routing?.trailingSlash ? withTrailingSlash(pattern) : [pattern],
+                ),
+            ]
+          : []),
+        // The app answers these with its own page, although the build has a file for them.
+        ...(internal.includes('/404.html') ? ['/404', '/404.html'] : []),
+        ...(bundleFiles.has('index.html') && internal.includes('/index.html') ? ['/'] : []),
       ],
-      assetsDir,
-      clientAssets: canSetHeaders ? deployableClientAssets(clientDir, isDeployed) : [],
-      // With global middleware, the Worker handles copied public files and prerendered HTML.
-      publicFiles:
-        hasMiddleware || (typeof revalidate === 'number' && revalidate > 0)
-          ? undefined
-          : copiedPublicFiles(isDeployed),
-      serverPatterns:
-        canSetHeaders && !hasMiddleware && output === 'static' && pages.length > 0 && !ssr
-          ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
-          : undefined,
-    });
-    if (plan?.headers) {
-      writeFileSync(headersPath, plan.headers);
-    } else if (generatedHeaders) {
-      // A `_headers` left by an earlier build must not outlive the bypass.
-      rmSync(headersPath);
-    }
-    if (plan) {
-      assets.run_worker_first = plan.runWorkerFirst;
-    }
+    };
   }
 
   const sandboxEntry = options.hasSandbox
@@ -888,6 +1080,13 @@ export function routingPlugin(
     );
   }
 
+  /** Vite's `base` in dev, if it has one. A build has no files below it. */
+  function viteBase(): string | undefined {
+    return compileOptions.dev && resolvedConfig && resolvedConfig.base !== '/'
+      ? resolvedConfig.base
+      : undefined;
+  }
+
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
     const { queues, websockets = [] } = completedScan();
@@ -904,7 +1103,6 @@ export function routingPlugin(
         hasQueues: queues.length > 0,
         workerExports: paths.workerExports,
         remote,
-        assetsDir: resolvedConfig?.build.assetsDir,
         webSocketClasses: websockets.map((route) => route.className),
         durableObjectTombstones: options.durableObjectTombstones,
         runtimeEnvPath: compileOptions.runtimeEnvPath,
@@ -919,6 +1117,7 @@ export function routingPlugin(
         appCalls: hasAppCalls(),
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
+        viteBase: viteBase(),
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
@@ -975,6 +1174,7 @@ export function routingPlugin(
       await rescan(build?.meta.watchMode);
       warnCspBuild();
       if (build) {
+        assertPublicFilesFit();
         const misplacedMiddleware = completedScan().pages.misplacedMiddleware ?? [];
         if (build.meta.watchMode && existsSync(pagesDir)) {
           build.addWatchFile(pagesDir);
@@ -1061,7 +1261,11 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { appCallGate: compiledAppCallGate, finalizeCloudflareAssets },
+    api: {
+      appCallGate: compiledAppCallGate,
+      builtMiddleware: compiledMiddleware,
+      finalizeFileList,
+    },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;
@@ -1088,7 +1292,7 @@ export function routingPlugin(
           clientOptimizer.include.push(specifier);
         }
       }
-      compileOptions.assetsDir = config.build.assetsDir;
+      assetsDir = (config.environments?.client ?? config).build.assetsDir;
       compileOptions.cloudflareQueueNames =
         config.command === 'build' ? readDeployBuildQueueNames() : undefined;
       compileOptions.reactRefresh = config.plugins.some(
@@ -1183,6 +1387,21 @@ export function routingPlugin(
       }
 
       return {
+        worker: {
+          plugins: () => [
+            {
+              name: 'void:web-worker-files',
+              generateBundle: {
+                order: 'post',
+                handler(_output, bundle) {
+                  for (const file of listFingerprintedFiles(bundle)) {
+                    fingerprintedWorkerFiles.add(file);
+                  }
+                },
+              },
+            },
+          ],
+        },
         build: {
           manifest: entries ? true : (userConfig.build?.manifest ?? true),
           ...(entries
@@ -1194,6 +1413,21 @@ export function routingPlugin(
             : {}),
         },
       };
+    },
+
+    renderChunk: {
+      filter: { code: FILE_LIST_MODULE },
+      handler(code, chunk) {
+        const output = new MagicString(code);
+        const path = relative(dirname(chunk.fileName), FILE_LIST_OUTPUT);
+        output.replaceAll(FILE_LIST_MODULE, path.startsWith('../') ? path : `./${path}`);
+        return {
+          code: output.toString(),
+          map: this.environment.config.build.sourcemap
+            ? output.generateMap({ hires: 'boundary' })
+            : null,
+        };
+      },
     },
 
     // Vitest inlines every dependency of each server environment from its own post hook, which
@@ -1216,20 +1450,26 @@ export function routingPlugin(
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
         if (this.environment.name !== 'client') {
+          if (
+            Object.values(bundle).some(
+              (output) => output.type === 'chunk' && output.imports.includes(FILE_LIST_MODULE),
+            )
+          ) {
+            this.emitFile({
+              type: 'asset',
+              fileName: FILE_LIST_OUTPUT,
+              source: renderFileListModule(initialFileList()),
+            });
+          }
           // Only a Worker that bakes ISR in reads the fallback id.
           stampIsrBuildId(bundle, isrRevalidate === undefined ? '' : (clientBuildId?.() ?? ''));
         }
         if (this.environment.name === 'client') {
-          emittedFiles =
-            this.environment.config.build.copyPublicDir &&
-            !options.target &&
-            !compileOptions.managedDispatch
-              ? new Set(Object.keys(bundle))
-              : undefined;
+          bundleFiles = new Set(Object.keys(bundle));
           clientManifestPath = manifest === true ? '.vite/manifest.json' : manifest || undefined;
           clientAssets = clientManifestPath
-            ? stampClientAssetCachePolicy(bundle, clientManifestPath, cacheControlPatterns)
-            : [];
+            ? markFingerprintedFiles(bundle, clientManifestPath).map(({ file }) => file)
+            : listFingerprintedFiles(bundle);
         }
       },
     },
@@ -1271,7 +1511,11 @@ export function routingPlugin(
       filter: { id: RESOLVE_ID_FILTER },
       handler(id) {
         if (id === VIRTUAL_ROUTES_ID) {
-          return VIRTUAL_ROUTES_ID;
+          return id;
+        }
+        if (id === FILE_LIST_MODULE) {
+          // Its own file in a build, which completes the list once the client output is final.
+          return this.environment?.mode === 'build' ? { id, external: true } : id;
         }
         if (id === VIRTUAL_CLIENT_WORKER_ID) {
           return VIRTUAL_CLIENT_WORKER_ID;
@@ -1308,23 +1552,33 @@ export function routingPlugin(
         if (virtualClient?.[1] === 'worker') {
           return compileWorkerClient(getClientAuthPath(id), Boolean(options.target));
         }
-        if (id !== VIRTUAL_ROUTES_ID) {
+        if (id !== VIRTUAL_ROUTES_ID && id !== FILE_LIST_MODULE) {
           return;
         }
         // The route table embeds the dev-trigger token. Only server environments import
         // it; refusing the client environment keeps `/@id/virtual:void-routes` from
         // returning it, either as the module or as code on Vite's error page.
         if (this?.environment?.name === 'client') {
-          throw new Error(
-            `${VIRTUAL_ROUTES_ID} is server-only and cannot be loaded by client code.`,
-          );
+          throw new Error(`${id} is server-only and cannot be loaded by client code.`);
         }
         if (!scan) {
           await regenerateInOrder(() => rescan());
         }
+        if (id === FILE_LIST_MODULE) {
+          return renderFileListModule(initialFileList());
+        }
+        if (compileOptions.dev) {
+          assertPublicFilesFit();
+        }
         compileOptions.cspScriptHashes = markdownCspHashes();
         compileOptions.appCallers = appCallers(options.appCalls ?? {});
         compileOptions.appCalls = hasAppCalls();
+        compileOptions.missingPath = options.target && {
+          // Vite has the shell in dev.
+          serveSpaFallback:
+            !compileOptions.dev && resolveCurrentAssetRoutingPolicy().workerSpaFallback,
+          viteBase: viteBase(),
+        };
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,
@@ -1604,11 +1858,23 @@ export function routingPlugin(
       if (publicDir) {
         const redirectsPath = join(publicDir, '_redirects');
         const headersPath = join(publicDir, '_headers');
-        onProjectChange(devServer, ({ path }) => {
+        const publicFolder = normalizePath(publicDir);
+        onProjectChange(devServer, ({ event, path }) => {
+          const isListed = event !== 'change' || path === `${publicFolder}/.assetsignore`;
+          if (isListed && isInDirectory(path, publicFolder)) {
+            for (const env of Object.values(devServer.environments)) {
+              invalidateRouteModule(env);
+            }
+          }
           if (path !== redirectsPath && path !== headersPath) {
             return;
           }
-          reloadFileRules();
+          try {
+            reloadFileRules();
+          } catch (error) {
+            devServer.config.logger.error(error instanceof Error ? error.message : String(error));
+            return;
+          }
           // The first rule, and one under a directory whose source modules skip the
           // Worker, need new asset routing, which only a restart applies.
           if (

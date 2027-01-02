@@ -12,18 +12,22 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
+import { matchHeaderPattern } from '@void/edge';
+import type { StaticEdgeConfig } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
+import { listPublicFiles } from '../app-files.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
-import { edgeRulesNeedWorker, VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
-import { convertHeadersConfig } from '../config.ts';
+import { VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
+import { readClientBuildFiles } from '../client-asset-manifest.ts';
+import { planCloudflareFiles } from '../cloudflare-files.ts';
 import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
+import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
@@ -70,15 +74,14 @@ import {
   deployChildEnv,
 } from './deploy-transport.ts';
 import type { RunDeployOptions, ResolvedCloudflareDeployDeps } from './deploy-types.ts';
-import { readGeneratedAssetHeadersFile } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
-import { buildStaticManifest, readWranglerHtmlHandling } from './package.ts';
+import { readWranglerHtmlHandling } from './package.ts';
 import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import { findStaticOutputProblem } from './static-output.ts';
-import type { AssetConfig, DeployManifest } from './types.ts';
+import type { AssetConfig } from './types.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
@@ -301,18 +304,23 @@ export async function resolveCloudflareVoidStaticPreset(
 
 export type StaticEdgeRouting = {
   assetConfig: AssetConfig;
-  /** Rules the thin edge Worker applies. */
-  entry: Pick<DeployManifest, 'alwaysUseHttps' | 'headerRules' | 'redirectRules' | 'fallbackRules'>;
-  /** `_headers` text Cloudflare applies to asset responses itself. */
+  /** What the thin edge Worker does with the requests that reach it. */
+  entry: Pick<
+    StaticEdgeConfig,
+    | 'alwaysUseHttps'
+    | 'buildFolder'
+    | 'fallbackRules'
+    | 'headerRules'
+    | 'missingPath'
+    | 'redirectRules'
+  >;
+  /** `_headers` text for the files that Cloudflare sends itself. */
   assetHeaders: string | undefined;
 };
 
 /**
- * Route a static deploy around its thin edge Worker. Without edge rules that
- * Worker only answers `/__void/ready`, so Cloudflare serves every other request
- * from assets without starting it. The Void-generated `_headers` is not such a
- * rule: it only marks fingerprinted files immutable, which Cloudflare applies
- * itself. Any other rule keeps the Worker in front of every request.
+ * Route a static deploy around its thin edge Worker. Cloudflare sends each file with the headers
+ * that rules give it. The Worker applies redirects and rewrites, and answers where no file does.
  */
 export function planStaticEdgeRouting(options: {
   outputDir: string;
@@ -320,40 +328,55 @@ export function planStaticEdgeRouting(options: {
   routing: RoutingConfig | undefined;
   htmlHandling: AssetConfig['html_handling'];
 }): StaticEdgeRouting {
-  const generatedHeaders = readGeneratedAssetHeadersFile(options.outputDir);
-  const merged = mergeAndLintRoutingRules(options.outputDir, options.routing);
-  const manifest = buildStaticManifest({
-    appType: options.appType,
-    alwaysUseHttps: options.routing?.alwaysUseHttps,
-    hashedAssetsPrefix: 'assets',
-    headerRules: merged.headerRules,
-    redirectRules: merged.redirectRules,
-    fallbackRules: merged.fallbackRules,
-    notFound: options.routing?.notFound,
-    html_handling: options.htmlHandling,
+  const { appType, htmlHandling, outputDir, routing } = options;
+  const { headerRules, redirectRules, fallbackRules, revalidatedPatterns } =
+    mergeAndLintRoutingRules(outputDir, routing);
+  const ignored = cloudflareAssetIgnore(outputDir, { extraPatterns: ['/.vite'] });
+  const { buildFolder, fingerprinted } = readClientBuildFiles(outputDir);
+  const files = listPublicFiles(outputDir)
+    .filter((path) => !ignored.ignores(path.slice(1)))
+    .map((path) => ({ path, fingerprinted: fingerprinted?.has(path) === true }));
+  const plan = planCloudflareFiles({
+    files: files.map(({ path, fingerprinted }) => ({
+      path,
+      fingerprinted:
+        fingerprinted && !revalidatedPatterns.some((pattern) => matchHeaderPattern(pattern, path)),
+    })),
+    headerRules,
+    htmlHandling,
+    middleware: [],
+    appFirst: redirectRules.map(({ source }) => source),
+    httpFolder: routing?.alwaysUseHttps ? (buildFolder ?? '') : undefined,
   });
-  const assetConfig = manifest.assetConfig ?? { not_found_handling: 'none' };
-  const entry = {
-    alwaysUseHttps: manifest.alwaysUseHttps,
-    headerRules: manifest.headerRules,
-    redirectRules: manifest.redirectRules,
-    fallbackRules: manifest.fallbackRules,
-  };
-  const userHeaderRules =
-    generatedHeaders === undefined
-      ? entry.headerRules
-      : convertHeadersConfig(options.routing?.headers);
-  if (edgeRulesNeedWorker({ ...entry, headerRules: userHeaderRules })) {
-    return {
-      assetConfig: { ...assetConfig, run_worker_first: true },
-      entry,
-      assetHeaders: undefined,
-    };
+  if (plan.problem) {
+    log.warn(plan.problem);
   }
+  const notFound =
+    routing?.notFound ?? (appType === 'spa' ? 'single-page-application' : '404-page');
   return {
-    assetConfig: { ...assetConfig, run_worker_first: [...VOID_INTERNAL_WORKER_FIRST] },
-    entry: { ...entry, headerRules: undefined },
-    assetHeaders: generatedHeaders,
+    assetConfig: {
+      not_found_handling: 'none',
+      ...(htmlHandling === undefined ? {} : { html_handling: htmlHandling }),
+      run_worker_first: [...plan.runWorkerFirst],
+    },
+    entry: {
+      alwaysUseHttps: routing?.alwaysUseHttps,
+      headerRules,
+      redirectRules,
+      fallbackRules,
+      missingPath:
+        notFound === 'single-page-application'
+          ? { serveSpaFallback: true }
+          : notFound === '404-page'
+            ? {
+                notFoundPages: files.flatMap(({ path }) =>
+                  path.endsWith('/404.html') ? [path] : [],
+                ),
+              }
+            : undefined,
+      buildFolder,
+    },
+    assetHeaders: plan.headers || undefined,
   };
 }
 
@@ -577,8 +600,9 @@ export async function runCloudflareStaticDeploy(
     destinationDirectory: stagedAssetsDirectory,
     headers: edgeRouting.assetHeaders,
     // Both uploaders read this staged copy: Wrangler applies only its own ignore rules, which
-    // don't cover these files, and cf --prebuilt uploads the copy too.
-    exclude: isPrivateProjectFile,
+    // don't cover these files, and cf --prebuilt uploads the copy too. The build's records are for
+    // the deploy, not for visitors.
+    exclude: (path) => isPrivateProjectFile(path) || path === '.vite',
   });
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);

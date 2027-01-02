@@ -1,5 +1,6 @@
 import { createPlatformResourceNames } from '@void/platform';
 import { describe, it, expect } from 'vite-plus/test';
+import { STORED_PAGE_PATH } from '../../../../packages/edge/src/void-headers.ts';
 import worker, { buildLogDataPoint } from '../src/index.ts';
 
 const parsed = { projectKey: 'user-my-app', deployId: 'dpl_abc123' };
@@ -43,6 +44,23 @@ describe('buildLogDataPoint', () => {
       ],
       doubles: [1_700_000_000_000, 500],
     });
+  });
+
+  it("writes the visitor's request for a stored page that middleware decided about", () => {
+    const row = (method: string, path: string) => {
+      const event = fetchTrace();
+      const { request } = event.event as TraceItemFetchEventInfo;
+      Object.assign(request, { method, url: `https://my-app.void.app${path}` });
+      return (buildLogDataPoint(event, parsed).blobs as Array<string>).slice(3, 5);
+    };
+    expect(row('POST', `${STORED_PAGE_PATH}/account?tab=1`)).toEqual([
+      'https://my-app.void.app/account?tab=1',
+      'GET',
+    ]);
+    expect(row('POST', `${STORED_PAGE_PATH}/`)).toEqual(['https://my-app.void.app/', 'GET']);
+    for (const path of ['/account', `${STORED_PAGE_PATH}s/account`]) {
+      expect(row('POST', path)).toEqual([`https://my-app.void.app${path}`, 'POST']);
+    }
   });
 
   it('drops the URL and all message text in minimal mode', () => {

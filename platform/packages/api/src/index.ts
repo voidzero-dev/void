@@ -585,6 +585,8 @@ const app = new Hono<ApiEnv>()
       workerSettings: true,
       // Manifest v13.
       rateLimits: true,
+      // Stores each file's headers, and sends files without the app unless `run_worker_first` matches.
+      filesFirst: true,
       // Manifest v19.
       appCallSockets: true,
       // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.

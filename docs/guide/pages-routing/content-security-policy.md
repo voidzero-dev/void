@@ -250,7 +250,7 @@ A nonce changes on every request, so it can't be cached. Pages with [`revalidate
 
 HTML served from assets, such as `output: 'static'` builds and `public/*.html`, has no nonce, so it gets no policy from `csp`, even when the request passes through the Worker. Send one with a [header rule](../edge/headers.md) that lists hashes if you need it.
 
-A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
+For a missing path, `pages/_not-found` and Void's default page get the request's nonce. Your own `public/404.html` has none, so its scripts don't run under the policy.
 
 ## Use Hono's secureHeaders instead {#use-hono-s-secureheaders-instead}
 

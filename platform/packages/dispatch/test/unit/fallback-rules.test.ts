@@ -693,7 +693,7 @@ describe('fallbackRules rewrite — WfP/framework branch', () => {
     }>('../../../../../packages/void/test/fixtures/managed-fallback-worker.ts');
     for (const { pages, path, calls, status } of [
       { pages: true, path: '/missing', calls: 2, status: 200 },
-      { pages: false, path: '/missing', calls: 1, status: 404 },
+      { pages: false, path: '/missing', calls: 2, status: 200 },
       { pages: true, path: '/private', calls: 1, status: 404 },
     ]) {
       const { env, workerFetch } = createWorkerEnv({

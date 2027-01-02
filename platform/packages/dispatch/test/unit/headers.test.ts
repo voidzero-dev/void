@@ -207,7 +207,7 @@ describe('applyHeaderRules', () => {
     expect(result.headers.get('Cache-Control')).toBe('no-cache');
   });
 
-  it('treats a whole-segment `:name` header rule as a literal — does NOT over-match (regression)', () => {
+  it('reads `:name` as text unless the deployment says otherwise (regression)', () => {
     // REGRESSION (3282937e): the shared matcher briefly anchored a whole-segment
     // `:name` to a single-segment wildcard, so a user header rule `/:batchGet`
     // applied its headers to EVERY single-segment path (`/foo`, `/about`, …).
@@ -222,6 +222,17 @@ describe('applyHeaderRules', () => {
     // The literal path still matches.
     const hit = applyHeaderRules(new Response('body'), '/:batchGet', rules);
     expect(hit.headers.get('X-Leak')).toBe('yes');
+  });
+
+  it('matches one segment with a whole-segment `:name` for a deployment that says so', () => {
+    const rules: Array<HeaderRule> = [{ pattern: '/blog/:post', headers: [['X-Post', 'yes']] }];
+    const ruled = (path: string) =>
+      applyHeaderRules(new Response('body'), path, rules, { matchesNames: true }).headers.get(
+        'X-Post',
+      );
+    expect(ruled('/blog/first')).toBe('yes');
+    expect(ruled('/blog')).toBeNull();
+    expect(ruled('/blog/first/comments')).toBeNull();
   });
 });
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as dbModule from '../../src/db.ts';
 import { describeLimitExceeded } from '../../src/routing-limits.ts';
+import { readRoutingEntry } from '../../src/routing-records.ts';
 import {
   applyRoutingSuspension,
   buildRoutingJson,
@@ -436,6 +437,21 @@ describe('buildRoutingJson', () => {
       }),
     );
     expect(parsed.pathRevalidate).toEqual(pathRevalidate);
+  });
+
+  it('passes on which middleware runs before a stored page, also when there is none', () => {
+    const routing = (pageMiddleware?: Array<Array<string>>) => {
+      const manifest = { type: 'void', ssr: true, revalidate: 60, pageMiddleware };
+      return JSON.parse(
+        buildRoutingJson({ ...base, manifest: manifest as unknown as DeployManifest }),
+      ) as { pageMiddleware?: Array<Array<string>> };
+    };
+    // An empty list says that the app takes stored pages. An app from before that has none.
+    for (const lists of [[], [['/**', '!/assets/**'], ['/own/:id']]]) {
+      expect(routing(lists).pageMiddleware).toEqual(lists);
+      expect(readRoutingEntry(JSON.stringify(routing(lists)))?.pageMiddleware).toEqual(lists);
+    }
+    expect(routing()).not.toHaveProperty('pageMiddleware');
   });
 
   it('omits pathRevalidate when the manifest has none or it is empty', () => {

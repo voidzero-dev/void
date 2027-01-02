@@ -1,11 +1,12 @@
-import { cpSync, mkdirSync } from 'node:fs';
-import { getWorkerAssetsDir } from '@cloudflare/build-output-utils';
-import { join } from 'pathslash';
+import { join, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { isNodeTarget } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { voidLog, setShowTimestamp } from './log.ts';
+import { CLOUDFLARE_OUTPUT_PLUGIN } from './plugin-cloudflare.ts';
+import type { CloudflareOutputApi } from './plugin-cloudflare.ts';
+import type { RoutingPluginApi } from './plugin-routing.ts';
 import { assertNoPrerenderFailures } from './prerender-render.ts';
 import { prerenderPages, prerenderPagesNode } from './prerender.ts';
 import { resolveRemoteMode } from './shared/env.ts';
@@ -69,20 +70,30 @@ export function prerenderPlugin(root: string, config: VoidConfig): Plugin {
     apply: 'build',
     async closeBundle() {
       if (isNodeTarget(config.target) && this.environment?.name === 'client') {
+        // The app finds its scripts in the build's list, which is written again with the pages.
+        const { environments, plugins } = this.environment.getTopLevelConfig();
+        const routes = plugins.find(
+          (plugin): plugin is Plugin<RoutingPluginApi> => plugin.name === 'void:routing',
+        );
+        routes?.api?.finalizeFileList(resolve(root, environments.client.build.outDir), [
+          resolve(root, environments.ssr.build.outDir),
+        ]);
         await run();
       }
     },
     buildApp: {
       order: 'post',
-      async handler() {
+      async handler(builder) {
         if (isNodeTarget(config.target)) {
           return;
         }
         await run();
         if (config.output === 'static' && process.env.VOID_DEPLOY_BUILD !== '1') {
-          const assets = getWorkerAssetsDir(root);
-          mkdirSync(assets, { recursive: true });
-          cpSync(join(resolveDistDir(root), 'client'), assets, { recursive: true });
+          const output = builder.config.plugins.find(
+            (plugin): plugin is Plugin<CloudflareOutputApi> =>
+              plugin.name === CLOUDFLARE_OUTPUT_PLUGIN,
+          );
+          output?.api?.finalizeAssets();
         }
       },
     },

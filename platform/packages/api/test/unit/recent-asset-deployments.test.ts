@@ -32,8 +32,17 @@ describe('recent asset deployments', () => {
     expect(bucket.delete).toHaveBeenCalledWith([marker]);
   });
 
-  it('reads a list that is not an array of ids as empty', () => {
-    expect(readRecentAssetDeployments(JSON.stringify({ deployments: [1] }))).toEqual([]);
-    expect(readRecentAssetDeployments(JSON.stringify(['dep-1']))).toEqual([]);
+  it('reads a pending deployment apart from the list until it lapses', () => {
+    const record = { deployments: ['dep-1'], pending: 'dep-2', pendingUntil: Date.now() + 1000 };
+    expect(readRecentAssetDeployments(JSON.stringify(record))).toEqual(record);
+    const lapsed = { ...record, pendingUntil: Date.now() - 1 };
+    expect(readRecentAssetDeployments(JSON.stringify(lapsed))).toEqual({ deployments: ['dep-1'] });
   });
+
+  it.each([null, 'not json', '{"deployments":[1]}', '["dep-1"]', '{"pending":"dep-1"}'])(
+    'reads %s as an empty list',
+    (raw) => {
+      expect(readRecentAssetDeployments(raw)).toEqual({ deployments: [] });
+    },
+  );
 });

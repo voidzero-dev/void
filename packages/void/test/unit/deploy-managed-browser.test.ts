@@ -60,6 +60,7 @@ const client = {
   listDeployments,
   preflight,
   requireCapability,
+  sendsFilesFirst: async () => false,
   requireFlagsSupport,
   createPrerenderToken,
   getResources,

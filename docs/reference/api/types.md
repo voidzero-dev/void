@@ -21,7 +21,7 @@ Tell whether and how a request renders a page. `c.isPageRequest()` returns `true
 
 All three answer in global middleware, in a page's loader and action, and in the middleware passed to its `defineHandler()`. On a request to a [server route](../../guide/server-routing.md) they return `false`. They apply to [Void Pages](../../guide/pages-routing/overview.md): in an app without Pages, such as an SSR app or a framework like Astro or TanStack Start, they always return `false`.
 
-`c.isPageRequest()` decides from the route that matches the URL, before middleware runs. A `c.rewrite()` answers again for its destination. For a URL that matches no route, it returns `true` when the not-found page would answer, even if a static file at that URL is served instead.
+`c.isPageRequest()` decides from the route that matches the URL, before middleware runs. A `c.rewrite()` answers again for its destination. For a URL that matches no route, it returns `true` when the not-found page would answer. For a [file](../../guide/edge/static-assets.md#who-answers-a-url) it returns `false`, also when a page such as `pages/[...slug].tsx` matches the URL.
 
 Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Calling either kind method while a full page load renders keeps that page's data out of client navigations. Call them before the loader returns, not in a deferred prop. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches) and [shared data](../../guide/pages-routing/layouts.md#load-shared-data-only-for-pages).
 
@@ -199,6 +199,7 @@ In a file under `middleware/`, declare `export const paths` as a nonempty array 
 - `/account` matches that path exactly.
 - `/account/**` matches `/account` and every path below it.
 - `/**` matches every path.
+- `!` before any of these leaves the path or folder out, as in `['/**', '!/assets/**']`. It wins over the other entries of the same file, whatever their order. A list needs at least one entry without `!`.
 
 Single-segment route parameters such as `[id]` and `~[username]` work in both exact and subtree patterns. Void tests the same decoded path the router uses on each dispatch, including rewrites. Each file runs at most once per dispatch. Files that omit `paths` run on every request through the global middleware chain.
 

@@ -1,6 +1,8 @@
 import { execSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'pathslash';
+import { resolveAssetConfig } from '../asset-routing.ts';
+import type { AssetRoutingInputs } from '../asset-routing.ts';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { isNodeTarget } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
@@ -33,7 +35,7 @@ import type { StaticPreset } from './preset.ts';
 import { attachSelectedPlatform, shouldLinkDeployProject, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSelection, promptProjectSetupAction } from './prompt.ts';
-import type { QueueMeta, ScheduleMeta } from './types.ts';
+import type { AssetConfig, QueueMeta, ScheduleMeta } from './types.ts';
 import { normalizeWranglerCompatibilityFlags, ensureWranglerCompat } from './wrangler.ts';
 import type { WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
@@ -151,6 +153,43 @@ export function resolveDeployWorkerMain(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Who answers which path, as the build worked it out: the paths that the app must see before their
+ * file, what answers a missing one, and which path an HTML file has.
+ */
+function readBuiltAssetConfig(buildOutputDir: string): AssetConfig | undefined {
+  const path = join(buildOutputDir, 'wrangler.json');
+  if (!existsSync(path)) {
+    return undefined;
+  }
+  const { assets } = JSON.parse(readFileSync(path, 'utf8')) as { assets?: AssetConfig };
+  return (
+    assets && {
+      not_found_handling: assets.not_found_handling,
+      run_worker_first: assets.run_worker_first,
+      ...(assets.html_handling !== undefined && { html_handling: assets.html_handling }),
+    }
+  );
+}
+
+/**
+ * Which paths the app sees before their file on a platform. One that sends files itself takes the
+ * short list from the build. An older one sends files with their header rules only through the app.
+ */
+export function resolveDeployedAssetConfig(
+  buildOutputDir: string,
+  filesFirst: boolean,
+  inputs: AssetRoutingInputs,
+): AssetConfig {
+  const built = readBuiltAssetConfig(buildOutputDir);
+  return filesFirst && built
+    ? built
+    : {
+        ...resolveAssetConfig(inputs),
+        ...(built?.html_handling !== undefined && { html_handling: built.html_handling }),
+      };
 }
 
 export function assertWorkerMainUploaded(

@@ -14,7 +14,6 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 let fixture: IsolatedPlayground;
@@ -183,19 +182,14 @@ export default mergeConfig(config, {
       };
       kv_namespaces?: Array<{ binding: string }>;
     };
-    // No middleware or routing rules: Cloudflare serves the hashed bundles itself.
-    const runWorkerFirst = wranglerConfig.assets?.run_worker_first as Array<string>;
-    expect(runWorkerFirst).toContain('!/favicon.ico');
-    expect(runWorkerFirst[0]).toBe('/**');
-    expect(runWorkerFirst).toContain(`!/${await clientEntryFile()}`);
+    // Without middleware or rules, Cloudflare sends every file itself.
+    const runWorkerFirst = wranglerConfig.assets?.run_worker_first;
+    expect(runWorkerFirst).toEqual(['/__void', '/__void/*', '/.vite/*']);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
 
     const headers = await readFile(join(fixture.root, 'dist/client/_headers'), 'utf8');
-    expect(headers.split('\n')[0]).toBe(GENERATED_ASSET_HEADERS_MARKER);
-    expect(headers).toContain(
-      `/${await clientEntryFile()}\n  Cache-Control: public, max-age=31536000, immutable\n`,
-    );
+    expect(headers).toContain('cache-control: public, max-age=31536000, immutable\n');
     // Preview and direct deploy use the native asset routing and headers.
     const nativeRoot = fixture.root;
     const native = JSON.parse(await readFile(getWorkerConfigPath(nativeRoot), 'utf8'));
@@ -203,7 +197,7 @@ export default mergeConfig(config, {
     expect(await readFile(join(getWorkerAssetsDir(nativeRoot), '_headers'), 'utf8')).toBe(headers);
   });
 
-  it('bypasses fingerprinted CSS, fonts and images with final manifest provenance', async () => {
+  it('keeps for a year what the final manifest still marks as fingerprinted', async () => {
     const assetsDir = getWorkerAssetsDir(fixture.root);
     const manifest = JSON.parse(
       await readFile(join(assetsDir, '.vite/manifest.json'), 'utf8'),
@@ -213,25 +207,20 @@ export default mergeConfig(config, {
       manifest['src/test.woff2'].file,
       manifest['src/intact.svg'].file,
     ];
-    const config = JSON.parse(await readFile(getWorkerConfigPath(fixture.root), 'utf8'));
-    const headers = await readFile(join(assetsDir, '_headers'), 'utf8');
     for (const file of files) {
-      expect.soft(config.assets.runWorkerFirst).toContain(`!/${file}`);
       const response = await fetch(`${PREVIEW_BASE}/${file}`, { headers: { cookie: 'a=b' } });
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       await response.arrayBuffer();
-      expect
-        .soft(headers)
-        .toContain(`/${file}\n  Cache-Control: public, max-age=31536000, immutable\n`);
     }
     for (const { file } of [
       manifest['src/withdrawn.svg'],
       manifest['src/removed.svg'],
       manifest.late,
     ]) {
-      expect(config.assets.runWorkerFirst).not.toContain(`!/${file}`);
-      expect(headers).not.toContain(`/${file}\n`);
+      const response = await fetch(`${PREVIEW_BASE}/${file}`);
+      expect(response.headers.get('cache-control'), file).toMatch(/max-age=0|no-store/);
+      await response.arrayBuffer();
     }
     const missing = await fetch(`${PREVIEW_BASE}/assets/unlisted-abcdefgh.css`);
     expect(missing.status).toBe(404);
@@ -253,7 +242,9 @@ export default mergeConfig(config, {
     expect(rootFirst).toContain('Rendered URL: <!-- -->/');
     expect(rootSecond).toContain('Rendered URL: <!-- -->/');
 
-    const previewAboutHtml = await (await fetch(`${PREVIEW_BASE}/about`)).text();
-    expect(previewAboutHtml).toContain('Rendered URL: <!-- -->/about');
+    const previewTeamHtml = await (await fetch(`${PREVIEW_BASE}/team`)).text();
+    expect(previewTeamHtml).toContain('Rendered URL: <!-- -->/team');
+    // A file answers before the app renders its URL.
+    expect(await (await fetch(`${PREVIEW_BASE}/about`)).text()).toBe('shadow');
   });
 });

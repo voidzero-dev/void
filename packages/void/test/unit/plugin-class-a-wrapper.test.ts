@@ -344,7 +344,7 @@ describe('Class A framework build wrapper', () => {
       expect(code).toContain('serveWithAssets(request, env, await original.fetch');
       expect(code).toContain('import { createAssetFallback as __createAssetFallback }');
       expect(code).toContain(
-        `const serveWithAssets = __createAssetFallback({"assetsDir":"static","serveSpaFallback":false,"notFound":"${expected}"});`,
+        `const serveWithAssets = __createAssetFallback({"serveSpaFallback":false,"notFound":"${expected}","isFramework":true});`,
       );
     },
   );

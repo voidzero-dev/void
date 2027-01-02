@@ -1,5 +1,6 @@
 import {
   isStaleBuildReload,
+  VoidHeader,
   matchSegmentPattern,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
@@ -7,6 +8,7 @@ import {
 } from '@void/edge';
 import {
   buildVariantOriginalUrl,
+  CLIENT_REVALIDATE_CACHE_CONTROL,
   decodeIsrCacheEntry,
   extractPageDataFromHtml,
   hasCurrentPagesJsonCachePolicy,
@@ -28,9 +30,10 @@ import {
   SHARED_CACHE_POLICY_HEADER,
   serializeHeaders,
   shouldBypassIsr,
+  storedNowResponse,
   usesCspNonce,
 } from './core.ts';
-import type { IsrCacheEntry, IsrCacheMetadata, QueryAllowlist } from './core.ts';
+import type { IsrCacheEntry, IsrCacheMetadata, QueryAllowlist, StoredPageStep } from './core.ts';
 import { isrCacheKey, isrCachePrefix, isrCacheVariantPrefix, isrEdgeCacheUrl } from './index.ts';
 
 export {
@@ -106,6 +109,7 @@ export type HandleIsrOptions = Readonly<{
   pathRevalidate?: Record<string, number> | undefined;
   deploymentId: string;
   queryAllowlist?: QueryAllowlist | undefined;
+  page?: StoredPageStep | undefined;
 }>;
 
 // Caps rewrite-variant entries per path, so random values of an allowlisted
@@ -316,8 +320,6 @@ export async function deleteIsrCache(
   }
 }
 
-const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
-
 export function clientRevalidateResponse(response: Response): Response {
   const res = new Response(response.body, response);
   res.headers.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
@@ -350,10 +352,15 @@ function isUncacheableRender(response: Response, ttl: number, htmlOnly: boolean)
   );
 }
 
+/** Whether a stored copy is of the page that answers now. */
+function isCopyOf(headers: Headers, asked: string, page: StoredPageStep | undefined): boolean {
+  return page === undefined || (headers.get(VoidHeader.PagePath.name) ?? asked) === page.path;
+}
+
 /** Headers for a shared HTML cache copy, without ISR-managed or private headers. */
-function sharedHtmlCacheHeaders(response: Response, ttl: number, state: 'HIT' | 'MISS'): Headers {
+function sharedHtmlCacheHeaders(response: Response, ttl: number): Headers {
   const headers = new Headers(response.headers);
-  headers.set('x-isr-cache', state);
+  headers.set('x-isr-cache', 'HIT');
   headers.set('Cache-Control', `public, s-maxage=${ttl}, max-age=0, must-revalidate`);
   markSharedCachePolicy(headers);
   headers.delete('set-cookie');
@@ -361,12 +368,14 @@ function sharedHtmlCacheHeaders(response: Response, ttl: number, state: 'HIT' | 
   return headers;
 }
 
-function jsonCacheResponse(
+/** A page's data as the edge cache keeps it. */
+export function jsonCacheResponse(
   pageData: string,
   ttl: number,
   state: 'HIT' | 'MISS',
-  build: string | null,
+  source: Headers,
 ): Response {
+  const build = source.get(PAGES_BUILD_HEADER);
   const response = new Response(pageData, {
     headers: {
       'content-type': 'application/json',
@@ -382,6 +391,13 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
+  // What a copy says about its page, for the app that sends it.
+  for (const { name } of [VoidHeader.PagePath, VoidHeader.FallbackPath, VoidHeader.PageOverrides]) {
+    const value = source.get(name);
+    if (value !== null) {
+      response.headers.set(name, value);
+    }
+  }
   markPagesJsonCachePolicy(response.headers);
   return response;
 }
@@ -402,7 +418,6 @@ export async function populateJsonEdgeCache(
     return;
   }
   try {
-    const build = response.headers.get(PAGES_BUILD_HEADER);
     const fromHeader = response.headers.get('x-void-page-data');
     const pageData = fromHeader
       ? normalizePageDataForJsonCache(fromHeader)
@@ -410,7 +425,7 @@ export async function populateJsonEdgeCache(
     if (!pageData) {
       return;
     }
-    await cache.put(cacheKey, jsonCacheResponse(pageData, ttl, state, build));
+    await cache.put(cacheKey, jsonCacheResponse(pageData, ttl, state, response.headers));
   } catch {
     // Fail open.
   }
@@ -434,9 +449,7 @@ export async function pagesJsonFromCachedHtml(
       return null;
     }
     const pageData = extractPageDataFromHtml(await html.text());
-    return pageData
-      ? jsonCacheResponse(pageData, 0, 'HIT', html.headers.get(PAGES_BUILD_HEADER))
-      : null;
+    return pageData ? jsonCacheResponse(pageData, 0, 'HIT', html.headers) : null;
   } catch {
     return null;
   }
@@ -503,6 +516,35 @@ export function cloneWithoutVoidPages(request: Request): Request {
   return new Request(request, { headers });
 }
 
+/** Writes a page to KV and to both edge variants. Each reads its own copy, taken before any `await`. */
+async function storePage(
+  env: IsrCacheEnv,
+  page: Response,
+  ttl: number,
+  to: Readonly<{
+    cache: Cache | undefined;
+    host: string;
+    htmlOnly: boolean;
+    keys: { htmlKey: string; jsonKey: string };
+    pathname: string;
+    variantUrl: string | null;
+  }>,
+): Promise<void> {
+  const { cache, host, htmlOnly, keys, pathname, variantUrl } = to;
+  await Promise.all([
+    writeIsrCache(env, host, pathname, page, ttl, variantUrl),
+    ...(htmlOnly ? [] : [populateJsonEdgeCache(cache, keys.jsonKey, page, ttl, 'HIT')]),
+    safeCachePut(
+      cache,
+      keys.htmlKey,
+      new Response(page.clone().body, {
+        status: page.status,
+        headers: sharedHtmlCacheHeaders(page, ttl),
+      }),
+    ),
+  ]);
+}
+
 /**
  * Re-render a stale page in the background and refresh KV and the edge cache.
  * Errors are logged and the stale entry keeps serving. An explicit cache
@@ -519,9 +561,13 @@ async function revalidateInBackground(
   variantUrl: string | null,
   htmlOnly: boolean,
   staleSinceMs: number,
+  refresh: StoredPageStep['refresh'] | undefined,
 ): Promise<void> {
   try {
-    const response = await render(request);
+    const rendered = refresh ? await refresh(request) : undefined;
+    // Without the page itself, middleware answered, and that is what its copy is judged by.
+    const response = rendered?.sent ?? (await render(request));
+    const page = rendered ? rendered.page : response;
     const ttl = resolveRevalidateTtl(response, defaultTtl);
     const cache = edgeCache();
     if (response.status === 200 && isEventStreamResponse(response)) {
@@ -530,21 +576,11 @@ async function revalidateInBackground(
       }
       return;
     }
-    if (isStorableRender(response, ttl, htmlOnly)) {
-      await writeIsrCache(env, host, pathname, response, ttl, variantUrl);
-      await safeCachePut(
-        cache,
-        keys.htmlKey,
-        new Response(response.clone().body, {
-          status: response.status,
-          headers: sharedHtmlCacheHeaders(response, ttl, 'HIT'),
-        }),
-      );
-      if (!htmlOnly) {
-        await populateJsonEdgeCache(cache, keys.jsonKey, response, ttl, 'HIT');
-      }
+    if (isStorableRender(response, ttl, htmlOnly) && page && isSharedCacheableResponse(page)) {
+      await storePage(env, page, ttl, { cache, host, htmlOnly, keys, pathname, variantUrl });
     } else if (
       isUncacheableRender(response, ttl, htmlOnly) ||
+      (page !== undefined && isUncacheableRender(page, ttl, htmlOnly)) ||
       isPageRedirect(response) ||
       // The page now sends a nonce, so it renders live. Drop the copy it replaces,
       // which would otherwise keep serving. A cold miss has nothing to drop.
@@ -605,7 +641,7 @@ async function handleIsrInternal(
   render: RenderFn,
   htmlOnly: boolean,
 ): Promise<Response | null> {
-  const { revalidate, pages, pathRevalidate, deploymentId, queryAllowlist } = options;
+  const { revalidate, pages, pathRevalidate, deploymentId, queryAllowlist, page } = options;
 
   if (request.method !== 'GET') {
     return null;
@@ -633,14 +669,38 @@ async function handleIsrInternal(
   env.__VOID_ISR_DEPLOYMENT_ID ??= deploymentId;
 
   const host = url.hostname;
-  const normalizedVariantUrl = buildVariantOriginalUrl(request.url, pathname, queryAllowlist);
-  const variantUrl = new URL(normalizedVariantUrl).search ? normalizedVariantUrl : null;
+  // A rewritten URL has copies of its own: the page can read the visitor's URL.
+  const originalUrl = page?.originalUrl ?? null;
+  const visitorUrl = originalUrl?.href ?? request.url;
+  const visitorPath = originalUrl?.pathname ?? pathname;
+  const normalizedVariantUrl = buildVariantOriginalUrl(visitorUrl, visitorPath, queryAllowlist);
+  const variantUrl =
+    originalUrl || new URL(normalizedVariantUrl).search ? normalizedVariantUrl : null;
   // The key drops these params, but a render may still read them. Never store
   // such a render under the shared key.
-  const unlisted = hasUnlistedQueryParams(request.url, pathname, queryAllowlist);
+  const unlisted = hasUnlistedQueryParams(visitorUrl, visitorPath, queryAllowlist);
   const cache = edgeCache();
   const htmlKey = htmlEdgeKey(host, pathname, deploymentId, variantUrl);
   const jsonKey = jsonEdgeKey(host, pathname, deploymentId, variantUrl);
+  // Whether a page may be stored is up to the response that is sent, after all middleware.
+  const whenSent = (
+    response: Response,
+    act: (sent: Response, copyHeaders: Headers) => Response,
+  ): Response => {
+    if (!page) {
+      return act(response, response.headers);
+    }
+    page.onSent(act);
+    return response;
+  };
+  const evictUnlessShared = (sent: Response): Response => {
+    if (isUncacheableRender(sent, resolveRevalidateTtl(sent, isrTtl), htmlOnly)) {
+      ctx.waitUntil(
+        deleteSharedIsrVariants(env, cache, host, pathname, { htmlKey, jsonKey }, variantUrl),
+      );
+    }
+    return sent;
+  };
 
   // Pages protocol: JSON edge cache only (cold colo re-renders JSON).
   if (request.headers.has('X-VoidPages')) {
@@ -667,6 +727,7 @@ async function handleIsrInternal(
     // tab, and keep the entry: it is still right for clients of its own build.
     if (
       jsonEntry &&
+      isCopyOf(jsonEntry.headers, pathname, page) &&
       pagesPayloadFitsBuild(
         jsonEntry.headers.get(PAGES_BUILD_HEADER),
         request.headers.get(PAGES_BUILD_HEADER),
@@ -680,13 +741,7 @@ async function handleIsrInternal(
     if (isStaleBuildReload(request, response)) {
       return response;
     }
-    const ttl = resolveRevalidateTtl(response, isrTtl);
-    if (isUncacheableRender(response, ttl, false)) {
-      ctx.waitUntil(
-        deleteSharedIsrVariants(env, cache, host, pathname, { htmlKey, jsonKey }, variantUrl),
-      );
-    }
-    return response;
+    return whenSent(response, evictUnlessShared);
   }
 
   // HTML path: L1 edge → L2 KV → live render.
@@ -699,7 +754,9 @@ async function handleIsrInternal(
     return null; // fail open → caller renders live
   }
   if (edgeCached && hasCurrentSharedCachePolicy(edgeCached)) {
-    return clientRevalidateResponse(edgeCached);
+    return isCopyOf(edgeCached.headers, pathname, page)
+      ? clientRevalidateResponse(edgeCached)
+      : null;
   }
   if (edgeCached) {
     await safeCacheDelete(cache, htmlKey);
@@ -710,12 +767,16 @@ async function handleIsrInternal(
   if (cached) {
     try {
       const stale = isStale(cached);
+      const isCopy = isCopyOf(new Headers(cached.headers), pathname, page);
+      if (!isCopy && !stale) {
+        return null;
+      }
       if (stale) {
-        ctx.waitUntil(
+        const refresh = async () =>
           revalidateInBackground(
             env,
             // Refresh from the key's own URL, not the triggering one.
-            unlisted
+            unlisted || page
               ? new Request(normalizedVariantUrl, {
                   method: request.method,
                   headers: request.headers,
@@ -730,8 +791,23 @@ async function handleIsrInternal(
             variantUrl,
             htmlOnly,
             cached.createdAt + cached.ttl * 1000,
-          ),
-        );
+            page?.refresh,
+          );
+        // The refresh sends this visitor's request. If middleware redirected or refused it after
+        // `next()`, the refresh would get the same response, and delete the stored page.
+        if (page && isCopy) {
+          page.onSent((sent) => {
+            if (sent.ok || sent.status === 304) {
+              ctx.waitUntil(refresh());
+            }
+            return sent;
+          });
+        } else {
+          ctx.waitUntil(refresh());
+        }
+      }
+      if (!isCopy) {
+        return null;
       }
       const cacheResponse = isrCacheResponse(cached, stale);
       // A stale entry is being replaced or evicted by revalidation. Warming it
@@ -755,33 +831,29 @@ async function handleIsrInternal(
   if (isEventStreamResponse(response)) {
     return response;
   }
-  const ttl = resolveRevalidateTtl(response, isrTtl);
-  if (isStorableRender(response, ttl, htmlOnly)) {
-    // Every clone below is taken synchronously (before `response.body` is read
-    // for the client) so no consumer races the body away.
-    ctx.waitUntil(writeIsrCache(env, host, pathname, response, ttl, variantUrl));
-    if (!htmlOnly) {
-      ctx.waitUntil(populateJsonEdgeCache(cache, jsonKey, response, ttl, 'HIT'));
+  if (!isStorableRender(response, resolveRevalidateTtl(response, isrTtl), htmlOnly)) {
+    return whenSent(response, evictUnlessShared);
+  }
+  // Taken before the client reads the body, and before middleware can replace it.
+  const { body, status } = response.clone();
+  return whenSent(response, (sent, copyHeaders) => {
+    const ttl = resolveRevalidateTtl(sent, isrTtl);
+    const copy = new Response(body, { status, headers: copyHeaders });
+    if (!isStorableRender(sent, ttl, htmlOnly) || !isSharedCacheableResponse(copy)) {
+      void copy.body?.cancel();
+      return evictUnlessShared(sent);
     }
-
-    const cacheResponse = new Response(response.clone().body, {
-      status: response.status,
-      headers: sharedHtmlCacheHeaders(response, ttl, 'HIT'),
-    });
-    ctx.waitUntil(safeCachePut(cache, htmlKey, cacheResponse));
-
-    const clientHeaders = sharedHtmlCacheHeaders(response, ttl, 'MISS');
-    clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-    clientHeaders.delete(SHARED_CACHE_POLICY_HEADER);
-    return new Response(response.body, {
-      status: response.status,
-      headers: clientHeaders,
-    });
-  }
-  if (isUncacheableRender(response, ttl, htmlOnly)) {
     ctx.waitUntil(
-      deleteSharedIsrVariants(env, cache, host, pathname, { htmlKey, jsonKey }, variantUrl),
+      storePage(env, copy, ttl, {
+        cache,
+        host,
+        htmlOnly,
+        keys: { htmlKey, jsonKey },
+        pathname,
+        variantUrl,
+      }),
     );
-  }
-  return response;
+    void copy.body?.cancel();
+    return storedNowResponse(sent, copyHeaders);
+  });
 }

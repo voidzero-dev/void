@@ -606,7 +606,7 @@ ${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(
       ['/no-such-page', 404, 'true'],
       ['/items/returned', 404, 'true'],
       ['/no-such-page/', 301, 'false'],
-      ['/no-such-file.png', 404, 'false'],
+      ['/no-such-file.png', 404, 'true'],
       ['/api/missing', 404, 'false'],
     ] as const) {
       const response = await fetch(base + path, {

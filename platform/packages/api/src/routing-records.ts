@@ -28,6 +28,8 @@ export type RoutingEntry = Readonly<{
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   pages?: ReadonlyArray<{ pattern: string; revalidate?: number }>;
+  /** See `DeployManifest.pageMiddleware`. Absent for an app that can't take a stored page. */
+  pageMiddleware?: ReadonlyArray<ReadonlyArray<string>>;
   // RAW per-path `routing.revalidate` OBJECT config (pages mode). Resolved at
   // the edge against the real request path for a matched inherit-eligible page
   // (a `pages` entry with no baked `revalidate`) — honors per-path `0` opt-outs
@@ -36,6 +38,8 @@ export type RoutingEntry = Readonly<{
   version?: string;
   limits?: Record<string, number>;
   suspended?: string;
+  /** See `DeployManifest.filesFirst`. Absent for a deployment that keeps the earlier order. */
+  filesFirst?: boolean;
   hashedAssetsPrefix?: string;
   headerRules?: ReadonlyArray<HeaderRule>;
   // `redirectRules` fires pre-asset, `fallbackRules` fires post-asset.
@@ -165,6 +169,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     type,
     revalidate,
     pages,
+    pageMiddleware,
     pathRevalidate,
     limits,
     headerRules,
@@ -194,11 +199,19 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
       'staticDeploymentId',
       'assetManifestId',
     ].every((key) => value[key] === undefined || typeof value[key] === 'string') &&
-    ['ssr', 'alwaysUseHttps', 'subdomains', 'privatePreview', 'hasCrons', 'callsApps'].every(
-      (key) => value[key] === undefined || typeof value[key] === 'boolean',
-    ) &&
+    [
+      'ssr',
+      'alwaysUseHttps',
+      'subdomains',
+      'filesFirst',
+      'privatePreview',
+      'hasCrons',
+      'callsApps',
+    ].every((key) => value[key] === undefined || typeof value[key] === 'boolean') &&
     (revalidate === undefined || typeof revalidate === 'number' || isNumberMap(revalidate)) &&
     (pages === undefined || (Array.isArray(pages) && pages.every(isPage))) &&
+    (pageMiddleware === undefined ||
+      (Array.isArray(pageMiddleware) && pageMiddleware.every(isStringArray))) &&
     (pathRevalidate === undefined || isNumberMap(pathRevalidate)) &&
     (limits === undefined || isNumberMap(limits)) &&
     (headerRules === undefined ||
@@ -329,8 +342,31 @@ export function recentAssetDeploymentsKey(projectId: string): string {
   return `recent-deployments/${projectId}.json`;
 }
 
-/** An unreadable list is an empty one: it only ever adds a fallback. */
-export function readRecentAssetDeployments(raw: string): Array<string> {
-  const value = readRecord(raw);
-  return value && isStringArray(value.deployments) ? value.deployments : [];
+/**
+ * How long a deployment stays pending if nothing ends its cutover. Dispatch keeps an old routing
+ * record for up to 60 seconds, so after that nobody needs the entry.
+ */
+export const PENDING_ASSET_DEPLOYMENT_MS = 2 * 60 * 1000;
+
+/**
+ * The value at `recentAssetDeploymentsKey`. `pending` is the deployment whose cutover has started
+ * but not committed. It is apart from `deployments` so that a failed cutover never changes those,
+ * and releases from before it read and write only `deployments`.
+ */
+export type RecentAssetDeployments = {
+  deployments: Array<string>;
+  pending?: string;
+  /** When `pending` lapses, in milliseconds since the epoch. */
+  pendingUntil?: number;
+};
+
+/** An unreadable list is an empty one, and a lapsed `pending` is none: they only add a fallback. */
+export function readRecentAssetDeployments(raw: string | null): RecentAssetDeployments {
+  const value = raw === null ? null : readRecord(raw);
+  const deployments = value && isStringArray(value.deployments) ? value.deployments : [];
+  return typeof value?.pending === 'string' &&
+    typeof value.pendingUntil === 'number' &&
+    value.pendingUntil > Date.now()
+    ? { deployments, pending: value.pending, pendingUntil: value.pendingUntil }
+    : { deployments };
 }

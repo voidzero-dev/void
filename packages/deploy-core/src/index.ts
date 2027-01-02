@@ -422,6 +422,13 @@ export type DeployManifest = {
   revalidate?: number | Record<string, number>;
   revalidateQueryAllowlist?: Record<string, Array<string>>;
   pages?: Array<{ pattern: string; revalidate?: number }>;
+  /**
+   * The paths of each middleware that runs before a stored page is sent: a list for every file in
+   * `middleware/`, and one for the pages and routes with middleware of their own. An app that sends
+   * this takes a stored page from the router and says which headers are the page's own. For any other
+   * app, the router answers with the stored page itself.
+   */
+  pageMiddleware?: Array<Array<string>>;
   pathRevalidate?: Record<string, number>;
   prerender?: Array<string>;
   assetConfig?: AssetConfig;
@@ -435,6 +442,11 @@ export type DeployManifest = {
   limits?: { cpuMs?: number; subRequests?: number };
   /** Smart Placement. Requires manifest version 10 or later. */
   placement?: WorkerPlacement;
+  /**
+   * The build resolves static files before routes and pages, and matches `:name` in header rules.
+   * Without it, a platform keeps the order and the rules that the deployment was made with.
+   */
+  filesFirst?: true;
   hashedAssetsPrefix?: string;
   headerRules?: Array<HeaderRule>;
   redirectRules?: Array<RedirectRule>;

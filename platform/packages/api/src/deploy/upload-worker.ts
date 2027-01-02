@@ -18,6 +18,7 @@ import {
   isDeployLocalAsset,
   publishDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../asset-segments/file-policies.ts';
 import { discardSegments } from '../asset-segments/lifecycle.ts';
 import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
@@ -538,7 +539,11 @@ export async function uploadDeploymentWorker(input: {
       context.get('db'),
       projectId,
       deployment.id,
-      buildDeploymentAssetIndex(assetManifest, assetLocations),
+      buildDeploymentAssetIndex(
+        assetManifest,
+        assetLocations,
+        resolveAssetFilePolicies(assetManifest, manifest),
+      ),
     );
   }
 

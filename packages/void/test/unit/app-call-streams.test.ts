@@ -23,6 +23,7 @@ const entries = [undefined, 'token'].map(
       createWorkerFetch({
         app: { fetch: handler },
         assets: async (_request, _env, response) => response,
+        files: { isBuildFile: () => false },
         withRawEnv: (_env, fn) => fn(),
         withRuntimeEnv,
         filterBindings: (env) => env,

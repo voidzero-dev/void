@@ -62,6 +62,7 @@ type RoutingEntry = {
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   pages?: ReadonlyArray<{ pattern: string; revalidate?: number }>;
+  pageMiddleware?: Array<Array<string>>;
   pathRevalidate?: Record<string, number>;
   version?: string;
   limits?: Record<string, number>;
@@ -137,7 +138,7 @@ function createEnv(options: {
   assets?: Record<string, MockIsrEntry>;
   assetManifest?: Record<string, string>;
   workerResponse?: Response;
-  workerFetchImpl?: () => Promise<Response>;
+  workerFetchImpl?: (request: Request) => Promise<Response>;
   // The project-analytics-off:<id> read. Omitted, it returns the routing entry
   // like every other key, which reads as "off": the row has no view fields.
   analyticsMarker?: () => Promise<string | null>;
@@ -156,7 +157,8 @@ function createEnv(options: {
   logWrites: Array<unknown>;
 } {
   const workerFetch = vi.fn<(request: Request, init?: RequestInit) => Promise<Response>>(
-    async () => options.workerFetchImpl?.() ?? options.workerResponse ?? new Response('worker'),
+    async (request) =>
+      options.workerFetchImpl?.(request) ?? options.workerResponse ?? new Response('worker'),
   );
   const kvStore = new Map<
     string,
@@ -522,6 +524,136 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(staleRead).not.toHaveBeenCalled();
   });
 
+  describe('behind middleware', () => {
+    const routing = {
+      workerName: 'user-app',
+      projectId: 'proj_1',
+      ssr: true,
+      revalidate: 600,
+      filesFirst: true as const,
+      headerRules: [{ pattern: '/*', headers: [['X-Rule', 'every page'] as [string, string]] }],
+    };
+    const own = JSON.stringify([
+      ['Content-Type', 'text/html'],
+      ['X-Page', 'own'],
+    ]);
+    const visit = async (env: Env, name: string) => {
+      const ctx = createCtx();
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/page', { headers: { 'X-Name': name } }),
+        env,
+        ctx,
+      );
+      const body = await response.text();
+      await waitForBackgroundTasks(ctx);
+      return { body, headers: response.headers };
+    };
+
+    it('hands the stored page to the app, with the headers of the page alone', async () => {
+      const { env, workerFetch } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/page']] },
+        workerFetchImpl: async (request: Request) => {
+          const answer = new Headers({ 'X-Name': request.headers.get('X-Name')! });
+          const copy = request.headers.get('Void-Stored-Page');
+          if (copy === null) {
+            answer.set('Void-Page-Headers', own);
+            return new Response('<html>rendered</html>', { headers: answer });
+          }
+          expect(new URL(request.url).pathname).toBe('/__void/stored-page/page');
+          expect(Object.fromEntries(JSON.parse(copy) as Array<[string, string]>)).toEqual({
+            'cache-control': 'public, max-age=0, must-revalidate',
+            'content-type': 'text/html',
+            'x-isr-cache': 'HIT',
+            'x-page': 'own',
+          });
+          answer.set('Void-Stored-Page', 'used');
+          return new Response(`stored ${await request.text()}`, { headers: answer });
+        },
+      });
+      const first = await visit(env, 'ada');
+      expect(first.headers.get('x-isr-cache')).toBe('MISS');
+      const second = await visit(env, 'bob');
+      expect(second.body).toBe('stored <html>rendered</html>');
+      expect(second.headers.get('X-Name')).toBe('bob');
+      for (const { headers } of [first, second]) {
+        expect(headers.get('X-Rule')).toBe('every page');
+        expect([...headers.keys()].filter((name) => name.startsWith('void-'))).toEqual([]);
+      }
+      expect(workerFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers 503 when the app hangs with the stored page, as it does without one', async () => {
+      const { env } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/page']] },
+        workerFetchImpl: async (request: Request) =>
+          request.method === 'POST'
+            ? new Promise<never>(() => {})
+            : new Response('<html>rendered</html>', { headers: { 'Void-Page-Headers': own } }),
+      });
+      await visit(env, 'ada');
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/page'),
+        { ...env, DISPATCH_TIMEOUT_MS: '20' },
+        createCtx(),
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).not.toBeNull();
+    });
+
+    it('sends a stored page without the app where no middleware covers it', async () => {
+      const { env, workerFetch } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/**', '!/page']] },
+        workerFetchImpl: async () =>
+          new Response('<html>rendered</html>', { headers: { 'Void-Page-Headers': own } }),
+      });
+      await visit(env, 'ada');
+      const second = await visit(env, 'bob');
+      expect(second.headers.get('x-isr-cache')).toBe('HIT');
+      expect(second.headers.get('X-Rule')).toBe('every page');
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+
+    it('sends a stored page of an app from before `filesFirst` without its header rules', async () => {
+      const { filesFirst: _, ...earlier } = routing;
+      const { env, workerFetch } = createEnv({
+        routing: earlier,
+        workerFetchImpl: async () =>
+          new Response('<html>rendered</html>', { headers: { 'Content-Type': 'text/html' } }),
+      });
+      for (const state of ['MISS', 'HIT']) {
+        const { headers } = await visit(env, 'ada');
+        expect([headers.get('x-isr-cache'), headers.get('X-Rule')]).toEqual([state, null]);
+      }
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+
+    it('stores nothing when the app says that the page was replaced', async () => {
+      const { env, workerFetch } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/page']] },
+        workerFetchImpl: async () => new Response('<html>for one visitor</html>'),
+      });
+      await visit(env, 'ada');
+      await visit(env, 'bob');
+      expect(workerFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders the page when the app does not take the copy, as one after a rollback', async () => {
+      let isRolledBack = false;
+      const { env } = createEnv({
+        routing: { ...routing, pageMiddleware: [['/page']] },
+        workerFetchImpl: async (request: Request) =>
+          request.method === 'POST'
+            ? new Response('Not Found', { status: 404 })
+            : new Response(isRolledBack ? '<html>older app</html>' : '<html>newer app</html>', {
+                headers: isRolledBack ? {} : { 'Void-Page-Headers': own },
+              }),
+      });
+      await visit(env, 'ada');
+      isRolledBack = true;
+      expect((await visit(env, 'bob')).body).toBe('<html>older app</html>');
+    });
+  });
+
   it('keeps framework data requests separate from a cached document at the same URL', async () => {
     let renders = 0;
     const { env, workerFetch } = createEnv({
@@ -769,6 +901,33 @@ describe('ISR (stale-while-revalidate)', () => {
     expect([...edgeCacheStore.keys()].some((k) => k.includes('?_v='))).toBe(false);
     // Edge copy is the ISR edge key (deployment-scoped, TTL-bounded), not static.
     expect([...edgeCacheStore.keys()].some((k) => k.includes('__void_isr='))).toBe(true);
+  });
+
+  it('ISR-caches a dotted page beside a nested assets folder', async () => {
+    // `build.assetsDir: 'blog/static'` sends only the first segment of the folder.
+    const { env } = createEnv({
+      routing: {
+        workerName: 'user-app',
+        projectId: 'proj_1',
+        ssr: true,
+        version: 'v1',
+        hashedAssetsPrefix: 'blog',
+        assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] },
+        pages: [{ pattern: '/blog/:slug', revalidate: 60 }],
+      },
+      workerFetchImpl: async () =>
+        new Response('<html>post</html>', { headers: { 'Content-Type': 'text/html' } }),
+    });
+    for (const state of ['MISS', 'HIT']) {
+      const ctx = createCtx();
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/blog/release.v2'),
+        env,
+        ctx,
+      );
+      await waitForBackgroundTasks(ctx);
+      expect(response.headers.get('x-isr-cache')).toBe(state);
+    }
   });
 
   it('ISR-caches a dotted dynamic param VALUE under a single-segment page route', async () => {

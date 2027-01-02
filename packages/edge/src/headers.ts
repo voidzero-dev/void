@@ -1,9 +1,11 @@
 import type { HeaderRule } from '@void/deploy-core';
+import { decodeFilePath } from './file-path.ts';
 import {
+  allowsHeaderRule,
   hasProtectedPageActionContentType,
   protectPageActionResultCache,
 } from './pages-protocol.ts';
-import { matchLiteralPattern } from './pattern.ts';
+import { matchHeaderPattern, matchLiteralPattern } from './pattern.ts';
 
 export type { HeaderRule } from '@void/deploy-core';
 
@@ -13,6 +15,13 @@ export type HeaderRulePolicy = Readonly<{
    * deployments own their hostname and may safely use cookie header rules.
    */
   cookieIsolation?: 'shared-domain' | 'origin' | undefined;
+  /**
+   * `:name` in a pattern matches one path segment, and an encoded path matches the pattern that is
+   * written without the encoding. Otherwise a pattern is literal text, except for `*`.
+   */
+  matchesNames?: boolean | undefined;
+  /** An answer's own `no-store` or `private` stays. See `allowsHeaderRule()`. */
+  keepsCacheLimits?: boolean | undefined;
 }>;
 
 /**
@@ -145,8 +154,13 @@ export function applyHeaderRules(
   }
 
   const matched: Array<[string, string]> = [];
+  const path = decodeFilePath(pathname);
+  const matches = ({ pattern }: HeaderRule) =>
+    policy?.matchesNames
+      ? matchHeaderPattern(pattern, path)
+      : matchLiteralPattern(pattern, pathname);
   for (const rule of rules) {
-    if (matchLiteralPattern(rule.pattern, pathname)) {
+    if (matches(rule)) {
       matched.push(...rule.headers);
     }
   }
@@ -169,6 +183,9 @@ export function applyHeaderRules(
     if (lowerName === 'content-type' && hasProtectedPageActionContentType(response)) {
       continue;
     }
+    if (policy?.keepsCacheLimits && !allowsHeaderRule(response.headers, name, value)) {
+      continue;
+    }
     if (isolateSharedDomainCookies && BLOCKED_HEADERS.has(lowerName)) {
       continue;
     }
@@ -188,4 +205,29 @@ export function applyHeaderRules(
 
   protectPageActionResultCache(newResponse.headers, response.headers);
   return newResponse;
+}
+
+/** What a platform decides about an answer. The first could reach other apps on the shared domain. */
+const PLATFORM_HEADERS = new Set([
+  'set-cookie',
+  'accept-ranges',
+  'content-encoding',
+  'content-length',
+  'content-range',
+  'transfer-encoding',
+]);
+
+/** Header rules without what a platform decides itself. */
+export function platformHeaderRules(rules: ReadonlyArray<HeaderRule>): Array<HeaderRule> {
+  return rules.map(({ pattern, headers }) => ({
+    pattern,
+    headers: headers.flatMap(([name, value]): Array<[string, string]> => {
+      const key = name.toLowerCase();
+      if (PLATFORM_HEADERS.has(key)) {
+        return [];
+      }
+      const safe = key === 'clear-site-data' ? sanitizeClearSiteData(value) : value;
+      return safe === null ? [] : [[name, safe]];
+    }),
+  }));
 }

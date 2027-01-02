@@ -16,6 +16,7 @@ export default defineConfig({
       'src/runtime/handler/response.ts',
       'src/runtime/app-call/apps.ts',
       'src/runtime/routing/index.ts',
+      'src/runtime/routing/node-files.ts',
       'src/runtime/csp/middleware.ts',
       'src/runtime/handler/validator.ts',
       'src/routes-stub.ts',

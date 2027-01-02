@@ -1,7 +1,7 @@
 import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
-import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
+import { listFingerprintedFiles, markFingerprintedFiles } from '../../src/client-asset-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 
@@ -24,6 +24,7 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     '_shared.js': { file: 'assets/shared-12345678.js' },
     'stable.js': { file: 'assets/stable.js', immutableFiles: ['assets/stable.js'] },
     'covered.js': { file: 'assets/covered-abcdefgh.js' },
+    'my file.png': { file: 'assets/my file-abcdefgh.png' },
     'main.css': { file: 'assets/main-12345678.css' },
     'local.woff2': { file: 'assets/local-12345678.woff2' },
   };
@@ -32,16 +33,17 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
     'assets/shared-12345678.js': chunk('assets/shared-12345678.js', false),
     'assets/stable.js': chunk('assets/stable.js', false),
     'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', true),
+    'assets/my file-abcdefgh.png': asset('assets/my file-abcdefgh.png', true),
     'assets/main-12345678.css': asset('assets/main-12345678.css', true, 'body{}'),
     'assets/local-12345678.woff2': asset('assets/local-12345678.woff2', true),
     [MANIFEST]: asset(MANIFEST, false, manifestSource ?? JSON.stringify(manifest)),
   };
 }
 
-describe('stampClientAssetCachePolicy', () => {
+describe('markFingerprintedFiles', () => {
   it('returns one record for each stamped path', () => {
     const bundle = fakeBundle();
-    const files = stampClientAssetCachePolicy(bundle, MANIFEST, ['/assets/covered-*']);
+    const files = markFingerprintedFiles(bundle, MANIFEST);
     const manifest = JSON.parse(
       String((bundle[MANIFEST] as Rolldown.OutputAsset).source),
     ) as ClientManifest;
@@ -49,6 +51,8 @@ describe('stampClientAssetCachePolicy', () => {
       { file: 'assets/main-abcdefgh.js', chunk: true },
       { file: 'assets/main-12345678.css', chunk: false },
       { file: 'assets/local-12345678.woff2', chunk: false },
+      { file: 'assets/covered-abcdefgh.js', chunk: true },
+      { file: 'assets/my file-abcdefgh.png', chunk: false },
     ]);
     expect(Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? [])).toEqual(
       files.map(({ file }) => file),
@@ -58,7 +62,17 @@ describe('stampClientAssetCachePolicy', () => {
   it('returns no files without a manifest', () => {
     const bundle = fakeBundle();
     delete bundle[MANIFEST];
-    expect(stampClientAssetCachePolicy(bundle, MANIFEST)).toEqual([]);
+    expect(markFingerprintedFiles(bundle, MANIFEST)).toEqual([]);
+  });
+
+  it('lists the fingerprinted files of a build that writes no manifest', () => {
+    expect(listFingerprintedFiles(fakeBundle())).toEqual([
+      'assets/main-abcdefgh.js',
+      'assets/covered-abcdefgh.js',
+      'assets/my file-abcdefgh.png',
+      'assets/main-12345678.css',
+      'assets/local-12345678.woff2',
+    ]);
   });
 
   it('preserves Vite fields when stamping a UTF-8 manifest asset', () => {
@@ -69,7 +83,7 @@ describe('stampClientAssetCachePolicy', () => {
     }
     asset.source = new TextEncoder().encode(asset.source);
 
-    stampClientAssetCachePolicy(bundle, MANIFEST);
+    markFingerprintedFiles(bundle, MANIFEST);
 
     expect(JSON.parse(String(asset.source))['main.js']).toMatchObject({
       file: 'assets/main-abcdefgh.js',
@@ -83,7 +97,7 @@ describe('stampClientAssetCachePolicy', () => {
     const source = JSON.stringify({ page: { file: 'page.js', css: [123] } });
     const bundle = fakeBundle(source);
 
-    expect(() => stampClientAssetCachePolicy(bundle, MANIFEST)).toThrow(
+    expect(() => markFingerprintedFiles(bundle, MANIFEST)).toThrow(
       'Invalid Vite client manifest in .vite/manifest.json',
     );
     expect(bundle[MANIFEST]).toHaveProperty('source', source);

@@ -45,6 +45,13 @@ import {
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
 
+/** An app without files. */
+const NO_FILES = {
+  answers: () => false,
+  mayBeInVite: () => false,
+  isInVite: async () => false,
+};
+
 type DeferredTestWindow = Window & {
   __resolveDeferred(group: string, data: unknown): void;
 };
@@ -1714,7 +1721,7 @@ describe('createVoidRouter', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.post(
         '/editor',
         createPageMutationHandler({

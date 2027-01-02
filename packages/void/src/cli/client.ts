@@ -1112,6 +1112,11 @@ export class PlatformClient {
     }
   }
 
+  /** Whether the platform sends a file without the app, with the headers that rules give it. */
+  async sendsFilesFirst(): Promise<boolean> {
+    return (await this.capabilities())?.filesFirst === true;
+  }
+
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
     await this.requireCapability(

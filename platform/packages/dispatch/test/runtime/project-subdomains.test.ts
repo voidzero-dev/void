@@ -35,6 +35,8 @@ const site = {
 };
 const routes: Record<string, object | string> = {
   previews: app,
+  // As the API stores an app that has files.
+  listed: { ...app, assetManifestId: 'site-release' },
   images: { ...app, assetManifestId: 'app-release' },
   ruled: { ...app, headerRules },
   plain: { ...app, subdomains: undefined },
@@ -296,7 +298,7 @@ describe('names one level below a project', () => {
 
   it.each([
     ['pages', 'previews', '/page'],
-    ['fingerprinted files', 'previews', '/assets/app-1234.js'],
+    ['fingerprinted files', 'listed', '/assets/app-1234.js'],
     ['files of a static site', 'site', '/logo.svg'],
     ['fingerprinted files of a static site', 'site', '/assets/app-1234.js'],
   ])(

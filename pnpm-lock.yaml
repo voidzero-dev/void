@@ -262,12 +262,6 @@ catalogs:
     '@electric-sql/pglite':
       specifier: 0.5.17
       version: 0.5.17
-    '@hono/bun':
-      specifier: ^1.0.3
-      version: 1.0.3
-    '@hono/deno':
-      specifier: ^1.0.6
-      version: 1.0.6
     '@hono/node-server':
       specifier: ^2.2.0
       version: 2.2.0
@@ -873,12 +867,6 @@ importers:
       '@cloudflare/workers-utils':
         specifier: 'catalog:'
         version: 0.67.1(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.5000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.16)(typescript@7.1.2)(yaml@2.9.1))(vitest@5.1.2)
-      '@hono/bun':
-        specifier: 'catalog:'
-        version: 1.0.3(hono@5.0.6)
-      '@hono/deno':
-        specifier: 'catalog:'
-        version: 1.0.6(hono@5.0.6)
       '@napi-rs/keyring':
         specifier: 'catalog:'
         version: 2.1.3
@@ -3651,18 +3639,6 @@ packages:
 
   '@harperfast/extended-iterable@1.0.7':
     resolution: {integrity: sha512-e2q9txmNwrRWx1Ftatl5HJrayT/EmMISTHVN2kYnNjvc3Yg8ckl+bW5Y5gKTUGTmL6lzVQ2z/jKwXB0E2ZYNnw==}
-
-  '@hono/bun@1.0.3':
-    resolution: {integrity: sha512-1wbXG+EUJw7q96U/KOLudYF3Qd8FAvmteh/p7oFofEYcpuOD7Y3B0l6alafU4+58ubtEldIW+gMDNGBIQ+VEQQ==}
-    engines: {node: '>=16.9.0'}
-    peerDependencies:
-      hono: '>=4.13.9 || ^5.0.0-0'
-
-  '@hono/deno@1.0.6':
-    resolution: {integrity: sha512-4PUDGMnleYXj18UBZtKw0Fjx8rGDzaR4vSots01XJ6lWjH1tE1YmhdWUUrI8rMuYwcaUj+6THtLa6X8YnHEoBA==}
-    engines: {node: '>=16.9.0'}
-    peerDependencies:
-      hono: '>=4.13.9 || ^5.0.0-0'
 
   '@hono/node-server@2.2.0':
     resolution: {integrity: sha512-eRiJ2DMgLE5RPSUmU/MApJpXf5TqK3RnGdqXldPExzX/90FdXN4o92r4TDSXowMSEJ6HSNJB6XfBiuiGsqdP4g==}
@@ -12888,14 +12864,6 @@ snapshots:
 
   '@harperfast/extended-iterable@1.0.7':
     optional: true
-
-  '@hono/bun@1.0.3(hono@5.0.6)':
-    dependencies:
-      hono: 5.0.6
-
-  '@hono/deno@1.0.6(hono@5.0.6)':
-    dependencies:
-      hono: 5.0.6
 
   '@hono/node-server@2.2.0(hono@5.0.6)':
     dependencies:

@@ -39,6 +39,40 @@ export function hasProtectedPageActionContentType(response: Response): boolean {
   );
 }
 
+/** Headers besides `Cache-Control` that say how long to keep an answer. Some caches read one first. */
+export const OTHER_CACHE_POLICY_HEADERS: ReadonlyArray<string> = [
+  'CDN-Cache-Control',
+  'Cloudflare-CDN-Cache-Control',
+  'Surrogate-Control',
+  'Expires',
+];
+
+/** Makes `policy` the only one that says how long an answer is kept. */
+export function replaceCachePolicy(headers: Headers, policy: string): void {
+  headers.set('Cache-Control', policy);
+  for (const name of OTHER_CACHE_POLICY_HEADERS) {
+    headers.delete(name);
+  }
+}
+
+const CACHE_POLICY_HEADERS: ReadonlySet<string> = new Set(
+  ['Cache-Control', ...OTHER_CACHE_POLICY_HEADERS].map((name) => name.toLowerCase()),
+);
+
+/** How far a policy limits who may keep an answer: `no-store` nobody, `private` only the visitor. */
+function cacheLimit(policy: string | null): number {
+  const directives = policy?.toLowerCase().split(/\s*,\s*/) ?? [];
+  return directives.includes('no-store') ? 2 : directives.includes('private') ? 1 : 0;
+}
+
+/**
+ * Whether a header rule may set this header on an answer. The code that sent `no-store` or `private`
+ * knows who the answer is for and a rule doesn't, so a rule can only make that stricter.
+ */
+export const allowsHeaderRule = (answer: Headers, name: string, value: string): boolean =>
+  !CACHE_POLICY_HEADERS.has(name.toLowerCase()) ||
+  cacheLimit(value) >= cacheLimit(answer.get('Cache-Control'));
+
 /** Result-only action replies, including field errors, must stay uncached after header rules. */
 export function protectPageActionResultCache(headers: Headers, original: Headers = headers): void {
   if (
@@ -48,10 +82,7 @@ export function protectPageActionResultCache(headers: Headers, original: Headers
   ) {
     return;
   }
-  headers.set('Cache-Control', 'no-store');
-  headers.delete('CDN-Cache-Control');
-  headers.delete('Cloudflare-CDN-Cache-Control');
-  headers.delete('Surrogate-Control');
+  replaceCachePolicy(headers, 'no-store');
 }
 
 /**

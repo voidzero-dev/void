@@ -10,6 +10,7 @@ import { cloudflare as cloudflareV2 } from '@cloudflare/vite-plugin';
 import type { PluginConfig } from '@cloudflare/vite-plugin';
 import { dirname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { BuildEnvironment, Plugin } from 'vite';
+import { listPublicFiles } from './app-files.ts';
 import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { bindLocalAiSearch, localAiSearchEntry, localAiSearchWorker } from './local-ai-search.ts';
@@ -34,7 +35,7 @@ import type {
   D1PreviewIds,
 } from './plugin-cloudflare-config.ts';
 import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-preview.ts';
-import { isVitestServer } from './plugin-dev-config.ts';
+import { isViteModule, isVitestServer } from './plugin-dev-config.ts';
 import {
   SANDBOX_DEV_UNAVAILABLE_BINDING,
   SANDBOX_DOCKER_UNAVAILABLE_MESSAGE,
@@ -42,6 +43,9 @@ import {
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import type { BuiltAppCalls } from './shared/built-app-calls.ts';
 import { recordBuiltAppCalls } from './shared/built-app-calls.ts';
+import { recordBuiltMiddleware } from './shared/built-middleware.ts';
+import type { BuiltMiddleware } from './shared/built-middleware.ts';
+import { isPrivateProjectFile } from './shared/cloudflare-asset-ignore.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
   collectOriginalSources,
@@ -55,6 +59,9 @@ import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
 const buildRoot = new AsyncLocalStorage<string>();
+
+/** What Vite reads in the query of a file, which it then answers with a module. */
+const VITE_QUERY = /([?&])(?:(?:import|url|raw|inline|no-inline|worker|sharedworker)=?(?:&|$))+/;
 
 /**
  * Vitest runs tests in Node.js, in a Vite server of its own that turns off dependency
@@ -179,6 +186,13 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
   ];
 }
 
+export const CLOUDFLARE_OUTPUT_PLUGIN = 'void:cloudflare-build-output';
+
+export type CloudflareOutputApi = {
+  /** Works out the file rules again and copies the client output, after a step added files to it. */
+  finalizeAssets(): void;
+};
+
 /** Keep Void's public configuration and artifact layout while running the v2 plugin. */
 export function cloudflare(options: {
   configPath?: string;
@@ -196,10 +210,14 @@ export function cloudflare(options: {
   sandboxClassName?: string;
   /** Which apps the Worker built in this environment lets call it. */
   appCallGate?: (environment: BuildEnvironment | undefined) => BuiltAppCalls | undefined;
+  /** The middleware of the Worker built in this environment. */
+  builtMiddleware?: (environment: BuildEnvironment | undefined) => BuiltMiddleware | undefined;
   finalizeAssets?: (
     clientDir: string,
     environment: BuildEnvironment | undefined,
     assets: NonNullable<WorkerConfig['assets']>,
+    /** The folders that hold a copy of the built Worker. */
+    workerDirs: Array<string>,
   ) => void;
 }): Array<Plugin> {
   const root = process.cwd();
@@ -394,10 +412,36 @@ export function cloudflare(options: {
       }
       userConfig.publicDir = source;
     },
+    configureServer(server) {
+      // This runs after the Cloudflare plugin has sent the browser's requests to the Worker, so it
+      // sees the files that the Worker asks for. With a query such as `?import`, or for a script tag,
+      // Vite answers for a file that doesn't exist, which a page may have.
+      const { base } = server.config;
+      server.middlewares.use((req, _res, next) => {
+        const { url = '/' } = req;
+        if (base !== '/' && url === `${base}index.html`) {
+          // The Cloudflare plugin renders it from the original URL, and doesn't know the base.
+          req.originalUrl = '/';
+        }
+        if (!VITE_QUERY.test(url) && req.headers['sec-fetch-dest'] !== 'script') {
+          next();
+          return;
+        }
+        void isViteModule(server, url).then((isModule) => {
+          if (!isModule) {
+            delete req.headers['sec-fetch-dest'];
+            req.url = url.replace(VITE_QUERY, '$1').replace(/[?&]$/, '');
+          }
+          next();
+        });
+      });
+    },
   };
-  const output: Plugin = {
-    name: 'void:cloudflare-build-output',
+  let finalizeAssets: (() => void) | undefined;
+  const output: Plugin<CloudflareOutputApi> = {
+    name: CLOUDFLARE_OUTPUT_PLUGIN,
     enforce: 'post',
+    api: { finalizeAssets: () => finalizeAssets?.() },
     writeBundle: {
       order: 'post',
       handler() {
@@ -479,6 +523,10 @@ export function cloudflare(options: {
           rmSync(originalSourcesPath, { force: true });
         }
         recordBuiltAppCalls(destination, options.appCallGate?.(builder.environments[environment]));
+        const middleware = options.builtMiddleware?.(builder.environments[environment]);
+        if (middleware) {
+          recordBuiltMiddleware(destination, middleware);
+        }
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });
@@ -521,18 +569,39 @@ export function cloudflare(options: {
             return { ...container, images };
           });
         }
-        if (options.finalizeAssets && config.assets) {
-          options.finalizeAssets(client, builder.environments.client, config.assets);
-          // Preview and prebuilt uploads must use the same rules and cache headers.
-          if (worker.config.assets) {
-            worker.config.assets.runWorkerFirst = config.assets.run_worker_first;
-            writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
+        const { bundleDir, assetsDir } = worker;
+        finalizeAssets = () => {
+          if (options.finalizeAssets && config.assets) {
+            options.finalizeAssets(client, builder.environments.client, config.assets, [
+              destination,
+              bundleDir,
+            ]);
+            // Preview and prebuilt uploads must use the same rules and cache headers.
+            if (worker.config.assets) {
+              worker.config.assets.runWorkerFirst = config.assets.run_worker_first;
+              writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
+            }
+            if (assetsDir && existsSync(client)) {
+              cpSync(client, assetsDir, { recursive: true });
+              // No deploy uploads these, and preview uses whatever is in this folder. The Worker has
+              // the rules of `_redirects`, which Cloudflare would apply before any page.
+              for (const path of listPublicFiles(assetsDir)) {
+                if (
+                  isPrivateProjectFile(path.slice(1)) ||
+                  path === '/_redirects' ||
+                  path.endsWith('/.DS_Store')
+                ) {
+                  rmSync(join(assetsDir, path));
+                }
+              }
+            }
           }
-          if (worker.assetsDir && existsSync(client)) {
-            cpSync(client, worker.assetsDir, { recursive: true });
-          }
-        }
-        writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
+          writeFileAtomic(
+            join(destination, 'wrangler.json'),
+            `${JSON.stringify(config, null, 2)}\n`,
+          );
+        };
+        finalizeAssets();
         if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
           recordWorkerReadiness(destination, worker.config.manifest.mainModule);
         }

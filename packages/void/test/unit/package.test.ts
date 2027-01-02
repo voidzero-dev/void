@@ -18,6 +18,7 @@ import {
   collectWorkerFiles,
   resolveSpaFallbackChain,
 } from '../../src/cli/package.ts';
+import { readHashedAssetsPrefix, recordClientBuildFiles } from '../../src/client-asset-manifest.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
 const TMP = await packageFixturePath(import.meta.dirname, '.tmp-package-test');
@@ -416,6 +417,14 @@ describe('resolveSpaFallbackChain', () => {
     ]);
   });
 
+  it('keeps the SPA switch beside user fallbacks for a platform that applies both', () => {
+    const userRules = [{ source: '/docs/*', destination: '/docs.html', status: 200, force: false }];
+    expect(resolveSpaFallbackChain('spa', userRules, undefined, true)).toEqual({
+      assetConfig: { not_found_handling: 'single-page-application' },
+      fallbackRules: userRules,
+    });
+  });
+
   it('leaves user fallbacks untouched for static app type', () => {
     const userRules = [{ source: '/docs/*', destination: '/docs.html', status: 200, force: false }];
     const result = resolveSpaFallbackChain('static', userRules);
@@ -532,6 +541,62 @@ describe('collectAndHashAssets', () => {
     expect(assetManifest['/index.html'].size).toBe(Buffer.from('<html>hello</html>').length);
     expect(assetPaths.get('/assets/app.js')).toBe(toSlash(join(TMP, 'assets', 'app.js')));
     expect(assetPaths.size).toBe(2);
+  });
+
+  it('says which files are fingerprinted, and which of them a `! Cache-Control` line is about', async () => {
+    const files = {
+      'assets/a-1.js': '',
+      'assets/b-2.js': '',
+      'assets/page.html': '',
+      'robots.txt': '',
+      _headers: '/assets/b-*\n  ! Cache-Control\n',
+    };
+    await mkdir(join(TMP, 'assets'), { recursive: true });
+    for (const [name, content] of Object.entries(files)) {
+      await writeFile(join(TMP, name), content);
+    }
+    const flags = async () => {
+      const { assetManifest } = await collectAndHashAssets(TMP);
+      return Object.fromEntries(
+        Object.entries(assetManifest).map(([path, { fingerprinted, revalidated }]) => [
+          path,
+          [fingerprinted, revalidated],
+        ]),
+      );
+    };
+    // An output that Void didn't build doesn't say.
+    expect(await flags()).toEqual({
+      '/assets/a-1.js': [undefined, undefined],
+      '/assets/b-2.js': [undefined, true],
+      '/assets/page.html': [undefined, undefined],
+      '/robots.txt': [undefined, undefined],
+    });
+    expect(readHashedAssetsPrefix(TMP)).toBe('assets');
+    // An earlier version of Void marked them in the client manifest.
+    await mkdir(join(TMP, '.vite'), { recursive: true });
+    const manifest = { main: { file: 'assets/a-1.js', immutableFiles: ['assets/a-1.js'] } };
+    await writeFile(join(TMP, '.vite/manifest.json'), JSON.stringify(manifest));
+    expect(await flags()).toMatchObject({
+      '/assets/a-1.js': [true, undefined],
+      '/assets/b-2.js': [false, true],
+    });
+    // The build's own record comes first, also when it lists none.
+    try {
+      recordClientBuildFiles(TMP, { fingerprinted: new Set(), buildFolder: undefined });
+      expect(await flags()).toMatchObject({
+        '/assets/a-1.js': [false, undefined],
+        '/assets/b-2.js': [false, true],
+      });
+      expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
+      // An older platform keeps every file in the folder for a year, so it isn't told about this one.
+      recordClientBuildFiles(TMP, { fingerprinted: new Set(), buildFolder: '/js/' });
+      expect(readHashedAssetsPrefix(TMP)).toBeUndefined();
+      const fingerprinted = new Set(['/js/a-1.js']);
+      recordClientBuildFiles(TMP, { fingerprinted, buildFolder: '/js/' });
+      expect(readHashedAssetsPrefix(TMP)).toBe('js');
+    } finally {
+      await rm(`${TMP}.fingerprinted.txt`, { force: true });
+    }
   });
 
   // The hasher reads 1.5 MiB at a time and streams only files larger than that.

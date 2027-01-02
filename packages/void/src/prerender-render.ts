@@ -1,8 +1,10 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { mapPool } from '@void/deploy-core/async';
+import { decodeFilePath } from '@void/edge';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
+import { portableFileName } from './shared/portable-file-name.ts';
 
 // The Node prerender runner imports this module, so it shares the scope the built app reads.
 export { withPrerender } from './runtime/routing/prerender-context.ts';
@@ -67,29 +69,14 @@ export function assertNoPrerenderFailures(failed: PrerenderResult['failed']): vo
 }
 
 /**
- * Static file server that will serve the prerendered files. Hosts decode the
- * request path before the file lookup, so files are written decoded:
- * Cloudflare assets decode each segment with decodeURIComponent, and Hono's
- * serveStatic (Node, Bun, Deno) uses decodeURI, which keeps reserved
- * characters such as %23 and %3F encoded.
+ * What serves the prerendered files. Cloudflare looks a file up by its decoded name. Void's own server
+ * reads the names itself, so there a page such as `/a%3Fb` gets a name that Windows can store too.
  */
 export type PrerenderHost = 'cloudflare' | 'node';
 
-function tryDecode(value: string, decode: (value: string) => string): string {
-  try {
-    return decode(value);
-  } catch {
-    return value;
-  }
-}
-
 function filePathForPath(path: string, host: PrerenderHost): string {
-  return host === 'node'
-    ? tryDecode(path, decodeURI)
-    : path
-        .split('/')
-        .map((segment) => tryDecode(segment, decodeURIComponent))
-        .join('/');
+  const name = decodeFilePath(path).slice(1);
+  return host === 'node' ? portableFileName(name) : name;
 }
 
 export function outputFileForPath(path: string, host: PrerenderHost = 'cloudflare'): string {
@@ -97,9 +84,9 @@ export function outputFileForPath(path: string, host: PrerenderHost = 'cloudflar
     return '404.html';
   }
   if (path.endsWith('/')) {
-    return `${filePathForPath(path, host).slice(1)}index.html`;
+    return `${filePathForPath(path, host)}index.html`;
   }
-  return path === '/' ? 'index.html' : `${filePathForPath(path, host).slice(1)}.html`;
+  return path === '/' ? 'index.html' : `${filePathForPath(path, host)}.html`;
 }
 
 export async function readPrerenderPathsResponse(response: Response): Promise<Array<string>> {
@@ -122,10 +109,10 @@ export async function readPrerenderPathsResponse(response: Response): Promise<Ar
   return payload.paths;
 }
 
-function pageDataFileForPath(path: string, host: PrerenderHost): string {
+function pageDataFileForPath(path: string, host: PrerenderHost = 'cloudflare'): string {
   return path === '/'
     ? '_void/pages/index.json'
-    : `_void/pages/${filePathForPath(path, host).slice(1)}${path.endsWith('/') ? 'index' : ''}.json`;
+    : `_void/pages/${filePathForPath(path, host)}${path.endsWith('/') ? 'index' : ''}.json`;
 }
 
 /** Whether `path` resolves strictly inside `directory`. */
@@ -138,8 +125,8 @@ function normalizedFile(clientDir: string, path: string): string {
   return join(clientDir, path).normalize('NFC').toLowerCase();
 }
 
-function generatedFiles(path: string, clientDir: string, host: PrerenderHost): Array<string> {
-  return [outputFileForPath(path, host), pageDataFileForPath(path, host)].map((file) =>
+function generatedFiles(path: string, clientDir: string): Array<string> {
+  return [outputFileForPath(path), pageDataFileForPath(path)].map((file) =>
     normalizedFile(clientDir, file),
   );
 }
@@ -175,12 +162,8 @@ function requestAssetCandidates(path: string, clientDir: string): Set<string> {
   return new Set([...candidates].map((file) => normalizedFile(clientDir, file)));
 }
 
-function renderConcurrency(
-  paths: ReadonlyArray<string>,
-  clientDir: string,
-  host: PrerenderHost,
-): number {
-  const outputs = paths.map((path) => generatedFiles(path, clientDir, host));
+function renderConcurrency(paths: ReadonlyArray<string>, clientDir: string): number {
+  const outputs = paths.map((path) => generatedFiles(path, clientDir));
   const ownerByOutput = new Map<string, number>();
   for (let index = 0; index < outputs.length; index++) {
     for (const output of outputs[index]) {
@@ -286,7 +269,7 @@ export async function renderPrerenderPaths(
         onResult?.(path, outputFile, error);
       }
     },
-    { concurrency: renderConcurrency(paths, clientDir, host) },
+    { concurrency: renderConcurrency(paths, clientDir) },
   );
   return {
     rendered: results.flatMap((result) => result.rendered),

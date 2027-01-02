@@ -6,6 +6,7 @@ import {
   deleteDeploymentAssetIndex,
   publishDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../asset-segments/file-policies.ts';
 import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import type { AssetManifestEntry } from '../assets.ts';
@@ -48,7 +49,12 @@ import {
 } from '../zero-trust/project.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
-import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
+import {
+  announceAssetCutover,
+  commitCutoverLive,
+  cutoverIntentKey,
+  cutoverReadyKey,
+} from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
 
@@ -144,7 +150,11 @@ export async function publishStaticDeployment(input: {
     context.get('db'),
     projectId,
     deployment.id,
-    buildDeploymentAssetIndex(assetManifest, assetLocations),
+    buildDeploymentAssetIndex(
+      assetManifest,
+      assetLocations,
+      resolveAssetFilePolicies(assetManifest, manifest),
+    ),
   );
 
   const type =
@@ -224,6 +234,7 @@ export async function publishStaticDeployment(input: {
       undefined,
       input.budget?.endsAt,
     );
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

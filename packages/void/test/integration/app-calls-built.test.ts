@@ -96,7 +96,8 @@ afterEach(async () => {
 
 const preflight = vi.fn(async () => ({ needed: [], skipped: 0 }));
 const requireCapability = vi.fn(async (_capability: string, _unavailable: string) => {});
-const client = { preflight, requireCapability } as unknown as PlatformClient;
+const sendsFilesFirst = async () => false;
+const client = { preflight, requireCapability, sendsFilesFirst } as unknown as PlatformClient;
 
 async function deploy(skipBuild = false): Promise<string> {
   let printed = '';

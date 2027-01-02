@@ -492,9 +492,11 @@ export function buildRoutingJson(opts: {
     ...(manifest?.ssr ? { ssr: true } : {}),
     ...(manifest?.revalidate ? { revalidate: manifest.revalidate } : {}),
     ...(manifest?.pages?.length ? { pages: manifest.pages } : {}),
+    ...(manifest?.pageMiddleware ? { pageMiddleware: manifest.pageMiddleware } : {}),
     ...(manifest?.pathRevalidate && Object.keys(manifest.pathRevalidate).length > 0
       ? { pathRevalidate: manifest.pathRevalidate }
       : {}),
+    ...(manifest?.filesFirst ? { filesFirst: true } : {}),
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),
@@ -534,6 +536,7 @@ export function buildStaticRoutingJson(opts: {
     type: manifest?.type ?? 'static',
     assetConfig: opts.assetConfig,
     version: opts.deploymentId,
+    ...(manifest?.filesFirst ? { filesFirst: true } : {}),
     ...(manifest?.hashedAssetsPrefix ? { hashedAssetsPrefix: manifest.hashedAssetsPrefix } : {}),
     ...(manifest?.headerRules?.length ? { headerRules: manifest.headerRules } : {}),
     ...(manifest?.alwaysUseHttps !== undefined ? { alwaysUseHttps: manifest.alwaysUseHttps } : {}),

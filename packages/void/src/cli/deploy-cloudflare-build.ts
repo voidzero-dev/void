@@ -8,6 +8,7 @@ import {
   assertCloudflareDurableObjectLifecycleSupported,
 } from '@void/deploy-cloudflare';
 import { dirname, join, relative, resolve } from 'pathslash';
+import { analyzeApplication } from '../application-routing.ts';
 import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
@@ -15,6 +16,7 @@ import type { detectFramework } from '../plugin-inference.ts';
 import { appCallEntryPoints } from '../router/app-call-entry-points.ts';
 import type { AppCallEntryPoint } from '../router/app-call-entry-points.ts';
 import { readBuiltAppCalls } from '../shared/built-app-calls.ts';
+import { readBuiltMiddleware } from '../shared/built-middleware.ts';
 import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
@@ -23,6 +25,7 @@ import {
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
 import { workerAssetFiles } from '../shared/worker-assets.ts';
+import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record } from './cf-config-migrate.ts';
@@ -62,6 +65,7 @@ import {
 import type { ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { CliLogger } from './log-file.ts';
+import { noteMiddlewareStarts } from './middleware-note.ts';
 import { getErrorMessage } from './output.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware, isRealKvId, provisionCloudflareResources } from './provision.ts';
@@ -562,6 +566,23 @@ export async function buildCloudflareWorker(input: {
     return output;
   };
   await native?.output.verifySettings?.();
+  const distDir = resolveDistDir(root);
+  const builtMiddleware = detectedFramework
+    ? undefined
+    : readBuiltMiddleware(join(distDir, resolveWorkerDirName(distDir)));
+  if (builtMiddleware) {
+    const { scan } = await analyzeApplication(root, { config: voidConfig, environment: 'prod' });
+    const note = noteMiddlewareStarts({
+      middleware: builtMiddleware,
+      scan,
+      config: voidConfig,
+      clientDir: join(distDir, 'client'),
+      runsForStoredPages: true,
+    });
+    if (note) {
+      log.info(note);
+    }
+  }
   if (native) {
     await reportBuildSize(native.output.directory);
   } else if (stagesBuildOutput) {

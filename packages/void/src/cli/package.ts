@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
+import { matchHeaderPattern } from '@void/edge';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
+import { readClientBuildFiles } from '../client-asset-manifest.ts';
 import type { NotFoundHandling } from '../config.ts';
 import type { InferredBindings } from '../inference/walk.ts';
 import { buildMigrationPlanBundle } from '../migrations/plan.ts';
@@ -14,6 +16,7 @@ import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
+import { parseHeadersFile } from './headers.ts';
 import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
 import { requiredManifestVersion } from './manifest-field-versions.ts';
 import type { UnversionedManifest } from './manifest-field-versions.ts';
@@ -69,17 +72,18 @@ type SpaFallbackChain = {
 };
 
 /**
- * Layer user `routing.fallbacks` over the SPA default. The platform SPA switch
- * is global, so a SPA with user fallbacks turns it off and appends a synthetic
- * `/* -> /index.html` rule after them (first match wins). An explicit
- * `routing.notFound` is resolved first, so overriding away from SPA also skips
- * the synthetic rule. `detectPreset` classes a plain Vite MPA as `spa`, so this
+ * Layer user `routing.fallbacks` over the SPA default. A platform with `filesFirst` applies them
+ * before it sends the SPA's shell. An older one never applies them beside its SPA switch, so there a
+ * SPA with user fallbacks turns the switch off and appends a synthetic `/* -> /index.html` rule after
+ * them (first match wins). An explicit `routing.notFound` is resolved first, so overriding away from
+ * SPA also skips the synthetic rule. `detectPreset` classes a plain Vite MPA as `spa`, so this
  * override is its only escape hatch.
  */
 export function resolveSpaFallbackChain(
   appType: 'spa' | 'static' | undefined,
   fallbackRules: Array<DevRedirectRule> | undefined,
   notFound?: NotFoundHandling,
+  sendsFilesFirst = false,
 ): SpaFallbackChain {
   const userRules = fallbackRules && fallbackRules.length > 0 ? fallbackRules : undefined;
 
@@ -94,11 +98,10 @@ export function resolveSpaFallbackChain(
     };
   }
 
-  if (!userRules) {
-    // No user fallbacks — keep the zero-overhead platform SPA switch.
+  if (!userRules || sendsFilesFirst) {
     return {
       assetConfig: { not_found_handling: 'single-page-application' },
-      fallbackRules: undefined,
+      fallbackRules: userRules,
     };
   }
 
@@ -275,6 +278,11 @@ export async function collectAndHashAssets(
       opts.ignorePatterns,
     );
     const files = collectAssetFiles(dir, isIgnored);
+    const { fingerprinted } = readClientBuildFiles(dir);
+    const revalidated = new Set<string>();
+    parseHeadersFile(dir, revalidated);
+    const isRevalidated = (path: string) =>
+      [...revalidated].some((pattern) => matchHeaderPattern(pattern, path));
     let processed = 0;
     for (const filePath of files) {
       processed++;
@@ -289,6 +297,8 @@ export async function collectAndHashAssets(
         size,
         // Deprecated v1 alias of `blake3` for consumers still reading `entry.hash`.
         hash: blake3,
+        ...(fingerprinted && { fingerprinted: fingerprinted.has(relativePath) }),
+        ...(isRevalidated(relativePath) && { revalidated: true }),
       };
       assetPaths.set(relativePath, filePath);
     }
@@ -474,7 +484,11 @@ function toMigrationsManifest(
 function baseManifest(
   opts: Pick<DeployManifest, 'alwaysUseHttps' | 'subdomains'>,
 ): UnversionedManifest {
-  const manifest: UnversionedManifest = { assetManifestVersion: 2, bindings: {} };
+  const manifest: UnversionedManifest = {
+    assetManifestVersion: 2,
+    filesFirst: true,
+    bindings: {},
+  };
   if (opts.alwaysUseHttps !== undefined) {
     manifest.alwaysUseHttps = opts.alwaysUseHttps;
   }
@@ -501,6 +515,8 @@ export function buildVoidManifest(opts: {
   framework?: string;
   revalidate?: number | Record<string, number>;
   pages?: Array<{ pattern: string; revalidate?: number }>;
+  /** From `listPageMiddleware()`, for an app that takes stored pages. */
+  pageMiddleware?: Array<Array<string>>;
   pathRevalidate?: Record<string, number>;
   vars?: Record<string, string>;
   queues?: Array<QueueMeta>;
@@ -515,6 +531,8 @@ export function buildVoidManifest(opts: {
   storage?: StorageConfig;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
+  /** Whether the platform has `filesFirst` in its `GET /capabilities`. */
+  sendsFilesFirst?: boolean;
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   webSockets?: Array<WebSocketRouteDefinition>;
   workflows?: ReadonlyArray<WorkflowDefinition>;
@@ -639,6 +657,10 @@ export function buildVoidManifest(opts: {
     manifest.pages = pages;
   }
 
+  if (opts.pageMiddleware && revalidate) {
+    manifest.pageMiddleware = opts.pageMiddleware;
+  }
+
   if (pathRevalidate && Object.keys(pathRevalidate).length > 0) {
     manifest.pathRevalidate = pathRevalidate;
   }
@@ -650,9 +672,18 @@ export function buildVoidManifest(opts: {
   let resolvedAssetConfig = assetConfig;
   let resolvedFallbackRules = fallbackRules;
   if (assetConfig?.not_found_handling === 'single-page-application') {
-    const chain = resolveSpaFallbackChain('spa', fallbackRules);
+    // A framework's app decides about missing paths itself, on every platform.
+    const sendsFilesFirst = opts.sendsFilesFirst && !framework;
+    const chain = resolveSpaFallbackChain('spa', fallbackRules, undefined, sendsFilesFirst);
     resolvedAssetConfig = { ...assetConfig, ...chain.assetConfig };
-    resolvedFallbackRules = chain.fallbackRules;
+    // A Void app redirects `/index.html` to `/`, and an older platform doesn't tell it that a rule
+    // named the file.
+    resolvedFallbackRules =
+      sendsFilesFirst || framework
+        ? chain.fallbackRules
+        : chain.fallbackRules?.map((rule) =>
+            rule.destination === '/index.html' ? { ...rule, destination: '/' } : rule,
+          );
   }
 
   if (resolvedAssetConfig) {
@@ -767,6 +798,8 @@ export function buildStaticManifest(opts: {
   subdomains?: boolean;
   redirectRules?: Array<DevRedirectRule>;
   fallbackRules?: Array<DevRedirectRule>;
+  /** Whether the platform has `filesFirst` in its `GET /capabilities`. */
+  sendsFilesFirst?: boolean;
   /** Explicit `routing.notFound` — overrides the appType-inferred handling. */
   notFound?: NotFoundHandling;
   /** Authored `cloudflare.assets.html_handling` from the root Wrangler config. */
@@ -785,6 +818,7 @@ export function buildStaticManifest(opts: {
     appType,
     fallbackRules,
     notFound,
+    opts.sendsFilesFirst,
   );
   const resolvedAssetConfig =
     html_handling === undefined ? assetConfig : { ...assetConfig, html_handling };

@@ -84,7 +84,7 @@ describe('Pages metadata wiring', () => {
       );
       // Every Pages app: user middleware asks c.isPageRequest(), whether or not a page has actions.
       const marker = code.indexOf(
-        'app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: false }));',
+        'app.use(__createPageRouteMarker(__matchedRoutes, { files: __voidFiles, notFoundPage: false }));',
       );
       expect(marker).not.toBe(-1);
       const routingRuntimePath = fileURLToPath(import.meta.resolve('#self/runtime/routing'));
@@ -119,7 +119,7 @@ describe('Pages metadata wiring', () => {
       pagesOptions,
     );
     expect(code).toContain(
-      'app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: __pagesFallbackRouting }));',
+      'app.use(__createPageRouteMarker(__matchedRoutes, { files: __voidFiles, notFoundPage: __pagesFallbackRouting }));',
     );
     // The fallback that renders the not-found page decides from the same routing.
     expect(code).toContain(
@@ -148,7 +148,7 @@ describe('Pages metadata wiring', () => {
     );
     expect(
       code.includes(
-        '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
+        '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError, __voidFiles))',
       ),
     ).toBe(true);
     expect(code).toContain('import { matchedRoutes as __matchedRoutes }');
@@ -169,7 +169,7 @@ describe('Pages metadata wiring', () => {
       '__createErrorRenderer({"dev":true,"projectRoot":"/project","homeDir":"/Users/test"})',
     );
     expect(code).toContain(
-      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError))',
+      '__routingRuntime.onError(__createPageErrorHandler(__matchedRoutes, __errorRenderer.onError, __voidFiles))',
     );
     expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createPagesFallback(');
     expect(code).not.toContain('function __voidRenderDevErrorOverlay');

@@ -3,10 +3,11 @@ import { createDeployArtifact } from '@void/deploy-core';
 import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
 import { analyzeApplication } from './application-routing.ts';
-import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
+import { hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { prepareCfBuildOutput as prepareInternalCfBuildOutput } from './cli/cf-build-output.ts';
 import {
+  resolveDeployedAssetConfig,
   resolveDeployWorkerMain,
   resolveDeployWranglerCompat,
   assertWorkerMainUploaded,
@@ -31,11 +32,13 @@ import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from '.
 import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
+import { readHashedAssetsPrefix } from './client-asset-manifest.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { deployedAppCalls } from './shared/built-app-calls.ts';
+import { listPageMiddleware, readBuiltMiddleware } from './shared/built-middleware.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
@@ -96,9 +99,20 @@ export type PreparedDeployArtifact = {
   warnings: Array<string>;
 };
 
+export type PrepareDeployArtifactOptions = {
+  /**
+   * Whether the platform that the artifact is for has `filesFirst` in its `GET /capabilities`. It then
+   * sends files without starting the app. Without this, every file starts the app, as an older
+   * platform needs, and an SPA with `routing.fallbacks` sends `index.html` as a file for every other
+   * missing URL, with the header rules of `/`.
+   */
+  filesFirst?: boolean | undefined;
+};
+
 /** Package an already-built app for managed deployment, without platform credentials. */
 export async function prepareDeployArtifact(
   root: string = process.cwd(),
+  options: PrepareDeployArtifactOptions = {},
 ): Promise<PreparedDeployArtifact> {
   root = resolve(root);
   const authoredConfig = readConfig(root);
@@ -154,8 +168,9 @@ export async function prepareDeployArtifact(
       appType: preset.appType,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       subdomains: config.routing?.subdomains,
-      hashedAssetsPrefix: 'assets',
+      hashedAssetsPrefix: readHashedAssetsPrefix(preset.outputDir),
       notFound: config.routing?.notFound,
+      sendsFilesFirst: options.filesFirst,
       ...rules,
     });
     return {
@@ -188,6 +203,7 @@ export async function prepareDeployArtifact(
   const clientDir = join(dist, 'client');
   const { paths, dialect, bindings, authEnabled, scan } = analysis;
   const { gate, webSockets: websockets } = deployedAppCalls(workerDir, analysis);
+  const builtMiddleware = readBuiltMiddleware(workerDir);
   const liveConfig = bindings.needsLive
     ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
     : undefined;
@@ -235,7 +251,8 @@ export async function prepareDeployArtifact(
         websockets.length > 0 ||
         authEnabled,
       revalidate: collectRevalidate(config, pages ? scan.pages : null),
-      assetConfig: resolveAssetConfig({
+      pageMiddleware: builtMiddleware && listPageMiddleware(builtMiddleware),
+      assetConfig: resolveDeployedAssetConfig(workerDir, options.filesFirst === true, {
         isSsr: ssr,
         hasPages: pages,
         hasApiRoutes: hasApiRoutes(scan.routes) || hasApiRoutes(websockets) || authEnabled,
@@ -256,6 +273,7 @@ export async function prepareDeployArtifact(
         ...(liveConfig && { live: liveConfig }),
         revalidateQueryAllowlist: config.routing?.revalidateQueryAllowlist,
       },
+      sendsFilesFirst: options.filesFirst,
       ...rules,
     },
     config.routing?.revalidate,

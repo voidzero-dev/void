@@ -67,8 +67,11 @@ describe('nodeTargetPlugin request bridge', () => {
       }),
     };
     const server = {
+      config: { root: '/app', publicDir: '' },
       middlewares: { use: (fn: Middleware) => (middleware = fn) },
       ssrLoadModule: async () => ({
+        __voidFileList: { policies: [], files: {} },
+        __voidFiles: { isBuildFile: () => false },
         __voidServeNode: (request: Request, env: Record<string, unknown>) =>
           serveNodeRequest(app, request, env, undefined),
       }),
@@ -81,7 +84,7 @@ describe('nodeTargetPlugin request bridge', () => {
     expect(response.headers.get('content-type')).toBe('text/plain');
     expect(response.headers.getSetCookie()).toEqual(['session=abc; Path=/', 'csrf=xyz; Path=/']);
     expect(app.fetch).toHaveBeenCalledWith(expect.any(Request), {
-      ASSETS: { fetch: expect.any(Function) },
+      ASSETS: expect.objectContaining({ fetch: expect.any(Function) }),
     });
   });
 
@@ -129,7 +132,7 @@ describe('nodeTargetPlugin build', () => {
       tempDirs.push(root);
       const assets = join(root, 'dist', 'client', 'assets');
       const plugin = nodeTargetPlugin('node', { precompress }).find((p) => p.buildApp);
-      const client = { config: { root, build: { outDir: 'dist/client' } } };
+      const client = { config: { root, build: { outDir: 'dist/client' }, plugins: [] } };
       const builder = {
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },
         build: async (environment: unknown) => {

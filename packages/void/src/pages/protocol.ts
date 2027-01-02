@@ -12,7 +12,7 @@ import { stringify } from 'devalue';
 import type { Context } from 'hono';
 import type { HTTPException } from 'hono/http-exception';
 import type { StatusCode } from 'hono/utils/http-status';
-import { executeComposedHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
+import { executeStorableHandler, getHandlerComposition } from '../runtime/handler/composition.ts';
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
@@ -48,6 +48,7 @@ import {
   hasDocumentProps,
   isPageDataRequest,
   resolvesDeferredInline,
+  varyOn,
   withLoaderRequestKind,
 } from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
@@ -238,10 +239,8 @@ function appendVary(headers: Headers, name: string): void {
 }
 
 function varyPagesResponse(c: CloudContext): void {
-  const headers = new Headers(c.res.headers);
-  appendVary(headers, 'X-VoidPages');
-  appendVary(headers, 'X-VoidPages-Version');
-  c.header('Vary', headers.get('Vary') ?? undefined);
+  varyOn(c, 'X-VoidPages');
+  varyOn(c, 'X-VoidPages-Version');
 }
 
 function escapeHtmlAttr(value: string): string {
@@ -876,7 +875,7 @@ function runPageHandler(
 ): Promise<Response> {
   const composition = getHandlerComposition(handler);
   return composition
-    ? executeComposedHandler(c, composition.middlewares, () => endpoint(composition.leaf))
+    ? executeStorableHandler(c, composition.middlewares, () => endpoint(composition.leaf))
     : endpoint((context) => handler(context));
 }
 

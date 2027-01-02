@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
+import { answerFromPageStore, asksPageStore } from '../routing/page-store.ts';
 // Internal: not part of the package exports. `defineHandler(middleware..., leaf)`
 // records its middleware and leaf here so page loaders and actions can build the
 // page response inside the middleware chain, as route handlers do.
@@ -20,6 +21,7 @@ export type HandlerComposition = {
 
 const compositionKey = '__voidHandlerComposition';
 const ranMiddlewareKey = '__voidRanHandlerMiddleware';
+const routedCompositionKey = '__voidRoutedComposition';
 
 /** True once `defineHandler(middleware, handler)` middleware ran for this request. */
 export function ranHandlerMiddleware(c: CloudContext): boolean {
@@ -73,4 +75,61 @@ export async function executeComposedHandler(
   };
   await dispatch();
   return c.res;
+}
+
+/**
+ * `executeComposedHandler()` for the page or route that answers the request, whose last step can send a
+ * stored copy instead.
+ */
+export function executeStorableHandler(
+  c: CloudContext,
+  middlewares: Array<Middleware>,
+  endpoint: () => Promise<Response>,
+): Promise<Response> {
+  return executeComposedHandler(c, middlewares, () => answerFromPageStore(c, endpoint));
+}
+
+/**
+ * Runs a page's or route's handler, with a stored copy of the page in place of its last step.
+ * `defineHandler()` puts that step after the middleware it was given. Any other handler has none that
+ * could run before a stored copy.
+ */
+export function runStorableHandler(
+  c: CloudContext,
+  handler: unknown,
+  run: () => Promise<Response>,
+): Promise<Response> {
+  if (!asksPageStore(c)) {
+    // Middleware that doesn't await `next()` answers only if nothing here waits longer.
+    return run();
+  }
+  const composition = getHandlerComposition(handler);
+  if (!composition?.middlewares.length) {
+    return answerFromPageStore(c, run);
+  }
+  c.set(routedCompositionKey as never, composition as never);
+  return run();
+}
+
+/**
+ * Runs what `defineHandler(middleware..., handler)` returned. Only the handler of the route that answers
+ * can send a stored copy: middleware can call others, and theirs is another response.
+ */
+export function executeDefinedHandler(
+  c: CloudContext,
+  composition: HandlerComposition | undefined,
+  middlewares: Array<Middleware>,
+  handler: unknown,
+  endpoint: () => Promise<Response>,
+): Promise<Response> {
+  const isRouted = c.get(routedCompositionKey as never) === composition;
+  const nested = getHandlerComposition(handler);
+  if (isRouted && nested?.middlewares.length) {
+    // Its middleware runs before a stored copy too.
+    c.set(routedCompositionKey as never, nested as never);
+    return executeComposedHandler(c, middlewares, endpoint);
+  }
+  return isRouted
+    ? executeStorableHandler(c, middlewares, endpoint)
+    : executeComposedHandler(c, middlewares, endpoint);
 }

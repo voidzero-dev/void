@@ -1,64 +1,140 @@
 import type { Context } from 'hono';
+import { followBody } from './followed-body.ts';
+import type { FollowedBody } from './followed-body.ts';
 
-const STATIC_ASSET_KEY = '__voidStaticAsset';
-const REWRITTEN_ASSET_BODY_KEY = '__voidRewrittenAssetBody';
+const SERVED_FILE_KEY = '__voidServedFile';
 
-type StaticAssetMark = { policy: string; body: ReadableStream | null };
+/** What describes a file's bytes, and how long to keep them. None of it holds for another response. */
+const FILE_HEADERS = [
+  'content-encoding',
+  'content-length',
+  'content-range',
+  'etag',
+  'cache-control',
+];
 
-/** The file body each request got. A rewrite's outer pass only knows the request it sent. */
-const servedBodies = new WeakMap<Request, ReadableStream | null>();
+type ServedFile = {
+  /** The response of the ASSETS binding, which the binding knows the file by. */
+  source: Response;
+  body: FollowedBody;
+  /** A rewrite's outer pass has the file of the request that it sent. */
+  isRewritten: boolean;
+  /** The path that the file answers at, which a rule that names `about.html` doesn't ask for. */
+  path?: string;
+  headers: ReadonlyArray<readonly [name: string, value: string | null]>;
+};
+
+const servedFiles = new WeakMap<Request, ServedFile>();
+
+const servedFile = (c: Context): ServedFile | undefined =>
+  c.get(SERVED_FILE_KEY) as ServedFile | undefined;
+
+function setServedFile(c: Context, file: ServedFile): void {
+  c.set(SERVED_FILE_KEY, file);
+  servedFiles.set(c.req.raw, file);
+}
+
+const fileHeaders = ({ headers }: Response): ServedFile['headers'] =>
+  FILE_HEADERS.map((name) => [name, headers.get(name)]);
 
 /**
- * Records that the fallback answered with a file from the ASSETS binding: the
- * Cache-Control it carried and its body stream. The value lives on the
- * context, not on the response object: `c.header()` after the handler rebuilds
- * `c.res`, so a response identity check would miss the file. The rebuild keeps
- * the body stream, while a middleware that swaps the body does not.
+ * Records that a file answers this request. `source` is what the ASSETS binding returned for it, and
+ * `path` is where the file answers.
  */
-export function markStaticAsset(c: Context, response: Response): Response {
-  const mark: StaticAssetMark = {
-    policy: response.headers.get('cache-control') ?? '',
-    body: response.body,
-  };
-  c.set(STATIC_ASSET_KEY, mark);
-  servedBodies.set(c.req.raw, response.body);
+export function markStaticAsset(
+  c: Context,
+  response: Response,
+  source: Response = response,
+  path?: string,
+): Response {
+  setServedFile(c, {
+    source,
+    body: followBody(c, response),
+    isRewritten: false,
+    path,
+    headers: fileHeaders(response),
+  });
   return response;
 }
 
-/** Tells the pass that rewrote a request that the answer is a file, for `sendsStaticAssetBody`. */
-export function keepRewrittenAsset(c: Context, rewritten: Request): void {
-  const body = servedBodies.get(rewritten);
-  if (body !== undefined) {
-    c.set(REWRITTEN_ASSET_BODY_KEY, body);
-    servedBodies.set(c.req.raw, body);
+/** Where the file that answers this request has its URL. */
+export const servedFilePath = (c: Context): string | undefined => servedFile(c)?.path;
+
+/** Records the file's headers again after a rule changed them. */
+export function updateStaticAsset(c: Context): void {
+  const file = servedFile(c);
+  if (file) {
+    file.headers = fileHeaders(c.res);
   }
 }
 
-/**
- * True when the final response still sends the marked file's bytes: a success status and the
- * same body. Later steps may have changed its headers, such as auth making Cache-Control
- * private or a rule adding a cookie, which matters for caching but not for what the file holds.
- */
-export function sendsStaticAssetBody(c: Context): boolean {
-  const mark = c.get(STATIC_ASSET_KEY) as StaticAssetMark | undefined;
-  const body = mark
-    ? mark.body
-    : (c.get(REWRITTEN_ASSET_BODY_KEY) as ReadableStream | null | undefined);
-  return body !== undefined && [200, 206, 304].includes(c.res.status) && c.res.body === body;
+/** Tells the pass that rewrote a request that its response is a file, for `sendsStaticAssetBody`. */
+export function keepRewrittenAsset(c: Context, rewritten: Request, response: Response): void {
+  const file = servedFiles.get(rewritten);
+  if (file?.body.isSent) {
+    const body = followBody(c, response);
+    setServedFile(c, { ...file, body, isRewritten: true, path: undefined });
+  }
+}
+
+/** Tells a server which file answered, when the app got a copy of its request. */
+export function keepServedFile(from: Request, to: Request): void {
+  const file = servedFiles.get(from);
+  if (file) {
+    servedFiles.set(to, file);
+  }
+}
+
+/** Records a file that is sent without the app. */
+export function markServedFile(request: Request, source: Response): void {
+  const headers = fileHeaders(source);
+  servedFiles.set(request, { source, body: { isSent: true }, isRewritten: false, headers });
+}
+
+/** What the ASSETS binding returned for the file that a request got. */
+export function findServedFile(request: Request): Response | undefined {
+  const file = servedFiles.get(request);
+  return file?.body.isSent ? file.source : undefined;
 }
 
 /**
- * True when the final response is still the marked file: a success status, the
- * same body and Cache-Control the fallback served, and no cookie added by
- * later middleware.
+ * True when the final response still sends the marked file's bytes with a success status. Later steps
+ * may have changed its headers, such as auth making Cache-Control private or a rule adding a cookie,
+ * which matters for caching but not for what the file holds.
+ */
+export function sendsStaticAssetBody(c: Context): boolean {
+  return servedFile(c)?.body.isSent === true && [200, 206, 304].includes(c.res.status);
+}
+
+/**
+ * Takes the file's own headers off an answer that replaced it, such as a refusal after `next()`:
+ * Hono copies the headers of the response that was there before.
+ */
+export function dropReplacedFileHeaders(c: Context): void {
+  const file = servedFile(c);
+  if (!file || sendsStaticAssetBody(c)) {
+    return;
+  }
+  for (const [name, value] of file.headers) {
+    if (value !== null && c.res.headers.get(name) === value) {
+      c.res.headers.delete(name);
+    }
+  }
+  // Header rules run after this, and what they set is the answer's own.
+  file.headers = [];
+}
+
+/**
+ * True when the final response is still the marked file, with the Cache-Control it was served with
+ * and no cookie added by later middleware.
  */
 export function isUnchangedStaticAsset(c: Context): boolean {
-  const mark = c.get(STATIC_ASSET_KEY) as StaticAssetMark | undefined;
+  const file = servedFile(c);
   return (
-    mark !== undefined &&
-    [200, 206, 304].includes(c.res.status) &&
-    c.res.body === mark.body &&
-    (c.res.headers.get('cache-control') ?? '') === mark.policy &&
+    file !== undefined &&
+    !file.isRewritten &&
+    sendsStaticAssetBody(c) &&
+    c.res.headers.get('cache-control') === new Map(file.headers).get('cache-control') &&
     !c.res.headers.has('set-cookie')
   );
 }

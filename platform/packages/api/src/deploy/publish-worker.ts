@@ -1,10 +1,7 @@
 import { errorMessage } from '@void/deploy-core';
+import { VoidHeader } from '@void/edge';
 import { isrCacheKey } from '@void/isr';
-import {
-  isSharedCacheableResponse,
-  resolveRevalidateTtl,
-  SHARED_CACHE_POLICY_VERSION,
-} from '@void/isr/core';
+import { resolveRevalidateTtl, SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import type { IsrCacheMetadata } from '@void/isr/core';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
@@ -47,6 +44,7 @@ import {
 } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
+import { pageToStore } from '../stored-page.ts';
 import { REASON_REQUESTS_EXCEEDED } from '../suspension.ts';
 import type { PlanLimits } from '../tiers.ts';
 import type {
@@ -73,6 +71,7 @@ import {
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { prerenderTargets, prewarmPages } from './prerender.ts';
 import {
+  announceAssetCutover,
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
@@ -323,6 +322,7 @@ export async function publishWorkerDeployment(input: {
     const slugHost = platformProjectHostname(project, application);
     const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2);
 
+    const takesStoredPages = manifest.pageMiddleware !== undefined;
     await prewarmPages({
       targets: prerenderPages,
       runSignal: input.budget?.uploads.signal,
@@ -342,31 +342,23 @@ export async function publishWorkerDeployment(input: {
           { planLimits: input.planLimits, manifestLimits: manifest.limits },
           'prewarm',
         );
-        const response = await userWorker.fetch(new Request(url, { signal }));
-        // Mirror dispatch's live-miss / background write gate so prewarm
-        // cannot seed an entry the edge would refuse. A render that opts
-        // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
-        // private/no-store/no-cache`, or a CSP nonce — must NOT be warmed: dispatch serves
-        // a HIT without re-checking opt-out, and `serializePrerenderHeaders`
-        // strips `Cache-Control`, so the opt-out is only visible HERE,
-        // before the write. `x-revalidate` overrides the TTL exactly as
-        // dispatch's `resolveRevalidateTtl` does; a full 200 is required
-        // (parity with the dispatch write sites — no partial/redirect body).
+        const response = await userWorker.fetch(
+          new Request(url, {
+            signal,
+            headers: takesStoredPages ? { [VoidHeader.PageHeaders.name]: '1' } : {},
+          }),
+        );
+        // The same rule as in dispatch, so a deploy seeds nothing that the router would refuse.
         const effectiveTtl = resolveRevalidateTtl(response, ttl);
-        if (
-          isSharedCacheableResponse(response) &&
-          effectiveTtl > 0 &&
-          (manifest.type !== 'framework' ||
-            response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() ===
-              'text/html')
-        ) {
+        const page = pageToStore(response, { app: manifest, ttl: effectiveTtl, path: pathname });
+        if (page) {
           // Host-scope the warmed key to the slug host implied by the
           // fetch URL — dispatch reads `<pid>/isr/v3/<did>/<host>/<path>`
           // keyed on the request hostname, so without this the warmed
           // bytes are a permanent cold miss (see @void/isr `isrCacheKey`).
           const key = isrCacheKey(projectId, deployment.id, slugHost, pathname);
-          const headers = serializePrerenderHeaders(response);
-          const body = await response.arrayBuffer();
+          const headers = serializePrerenderHeaders(page);
+          const body = await page.arrayBuffer();
           const packed = packIsrValue(headers, body);
           await isrStore.put(key, packed, {
             // `c` (createdAt) + `t` (ttl) are REQUIRED by dispatch's
@@ -551,6 +543,7 @@ export async function publishWorkerDeployment(input: {
       undefined,
       routing?.endsAt,
     );
+    await announceAssetCutover(txDb, context.env, projectId, deployment.id);
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
     input.logger = input.logger.with({ routingSwitched: true });

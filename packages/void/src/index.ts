@@ -975,7 +975,6 @@ export function voidPlugin(options?: {
           getOriginalFrameworkEntry(framework, root, config.cloudflare?.main, startPackage),
           true,
           dialect,
-          resolved.build.assetsDir,
           config.routing?.notFound,
         );
       },
@@ -1267,12 +1266,7 @@ export function voidPlugin(options?: {
       authEnabled,
       liveEnabled: shouldEmitLive() && liveConfig !== undefined,
       notFound: config.routing?.notFound,
-      edgeRules: managedCloudflareBuild
-        ? undefined
-        : {
-            ...mergeRoutingRules({ dir: assetRoutingPublicDir, routing: config.routing }),
-            alwaysUseHttps: config.routing?.alwaysUseHttps,
-          },
+      native: !managedCloudflareBuild,
     });
   }
 
@@ -1293,16 +1287,11 @@ export function voidPlugin(options?: {
   }
 
   function updateDevAssetRoutingPolicy(next: AssetRoutingPolicy): boolean {
-    const previous = assetRouting;
+    // The dev Worker sees every path but the app's source modules.
     const requiresRestart =
-      previous.workerFirst !== next.workerFirst ||
-      previous.apiWorkerFirst !== next.apiWorkerFirst ||
-      previous.assetConfig.not_found_handling !== next.assetConfig.not_found_handling ||
-      JSON.stringify(previous.assetConfig.run_worker_first) !==
-        JSON.stringify(next.assetConfig.run_worker_first) ||
       // A page, route or routing rule that now claims an excluded directory must reach the Worker.
-      (devSourceExclusions !== undefined &&
-        resolveDevSourceExclusions().join() !== devSourceExclusions.join());
+      devSourceExclusions !== undefined &&
+      resolveDevSourceExclusions().join() !== devSourceExclusions.join();
     assetRouting = next;
     if (requiresRestart) {
       applyAssetRoutingPolicy(next);
@@ -1385,15 +1374,10 @@ export function voidPlugin(options?: {
       ...cloudflareOptions,
       sandboxClassName: sandboxConfig?.className,
       appCallGate: (environment) => routesOf(environment)?.api.appCallGate(),
-      finalizeAssets(clientDir, environment, assets) {
+      builtMiddleware: (environment) => routesOf(environment)?.api.builtMiddleware(),
+      finalizeAssets(clientDir, environment, assets, workerDirs) {
         // The client instance recorded this build's immutable asset files.
-        if (environment) {
-          routesOf(environment)?.api.finalizeCloudflareAssets(
-            clientDir,
-            environment.config.build.assetsDir,
-            assets,
-          );
-        }
+        routesOf(environment)?.api.finalizeFileList(clientDir, workerDirs, assets);
       },
     }),
     prerenderPlugin(root, config),

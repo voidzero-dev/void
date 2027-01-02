@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { spawnSync } from 'cross-spawn';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { toSlash } from 'pathslash';
 import {
   afterAll,
   afterEach,
@@ -22,6 +24,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 import type { DetectedFramework } from '../../src/plugin-inference.ts';
+import { collectFiles } from '../../src/shared/collect-files.ts';
 import { workerOriginalSourcesPath } from '../../src/shared/original-sources.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
@@ -86,6 +89,8 @@ const { runDeploy } = await import('../../src/cli/deploy.ts');
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const SOURCE_PLAYGROUND = 'playground/named-layouts';
 const R2_WORKER_UPLOAD_PREFIX = 'https://r2.fixture.test/worker/';
+const R2_ASSET_UPLOAD_PREFIX = 'https://r2.fixture.test/asset/';
+const CLIENT_MANIFEST = '/.vite/manifest.json';
 let playground: IsolatedPlayground;
 let fixture = '';
 let projectJson = '';
@@ -98,6 +103,8 @@ let savedProject: string | undefined;
 type Captured = {
   /** Bodies PUT to R2, keyed by upload URL. */
   workerPuts: Map<string, Buffer>;
+  /** The client manifest that was uploaded, with `uploadsClientManifest`. */
+  clientManifest?: string;
   finalizeBody: {
     workerInput?: Record<string, unknown>;
     manifest?: {
@@ -105,6 +112,7 @@ type Captured = {
       alwaysUseHttps?: boolean;
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
+      assetConfig?: { html_handling?: string; run_worker_first?: Array<string> };
     };
   } | null;
 };
@@ -130,7 +138,10 @@ async function restoreBuiltWorkerAfterTest(): Promise<void> {
 
 function installPlatformMocks(
   role: ProjectRole = 'owner',
-  { originalSources = true }: { originalSources?: boolean } = {},
+  {
+    originalSources = true,
+    uploadsClientManifest = false,
+  }: { originalSources?: boolean; uploadsClientManifest?: boolean } = {},
 ): Captured {
   const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
@@ -167,7 +178,28 @@ function installPlatformMocks(
         assetManifest?: Record<string, unknown>;
       };
       const total = Object.keys(body.assetManifest ?? {}).length;
-      return json({ needed: [], total, skipped: total });
+      const needed =
+        uploadsClientManifest && body.assetManifest?.[CLIENT_MANIFEST] ? [CLIENT_MANIFEST] : [];
+      return json({ needed, total, skipped: total - needed.length });
+    }
+
+    if (url.endsWith('/deploy/upload-urls') && method === 'POST') {
+      const { assets } = JSON.parse(reqInit.body as string) as {
+        assets: Array<{ blake3: string }>;
+      };
+      return json({
+        urls: Object.fromEntries(
+          assets.map(({ blake3 }) => [
+            blake3,
+            { url: `${R2_ASSET_UPLOAD_PREFIX}${blake3}`, headers: {} },
+          ]),
+        ),
+      });
+    }
+
+    if (url.startsWith(R2_ASSET_UPLOAD_PREFIX) && method === 'PUT') {
+      captured.clientManifest = Buffer.from(reqInit.body as Uint8Array).toString();
+      return new Response(null, { status: 200 });
     }
 
     if (url.endsWith('/projects/proj_named_layouts_test/prerender-token') && method === 'POST') {
@@ -287,6 +319,187 @@ describe('managed deployment manifests (built Worker)', () => {
 
   afterAll(async () => {
     await playground?.cleanup();
+  });
+
+  /** A Worker-first app with a script and public files, linked to the fake platform. */
+  async function createFilesApp(
+    name: string,
+    files: Record<string, string | null>,
+  ): Promise<string> {
+    const root = join(fixture, name);
+    onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+    const all = {
+      'package.json': JSON.stringify({ name, type: 'module', devDependencies: { vite: '*' } }),
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'index.html': '<!doctype html><script type="module" src="/src/main.js"></script>',
+      'src/main.js': 'console.log("main");',
+      'routes/hello.ts': 'export const GET = c => c.text("hello");',
+      'public/robots.txt': 'User-agent: *',
+      '.void/project.json': await readFile(projectJson, 'utf8'),
+      ...files,
+    };
+    for (const [path, content] of Object.entries(all)) {
+      if (content !== null) {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), content);
+      }
+    }
+    return root;
+  }
+
+  /** Whether a client manifest lists the app's script, so that another deployment can find it. */
+  const listsScript = (manifest: string | undefined) =>
+    /"immutableFiles": \[\s*"assets\/index-/.test(manifest ?? '');
+
+  /** The bytes of every file in the build output, by path. */
+  async function readBuild(root: string): Promise<Record<string, string>> {
+    const dist = join(root, 'dist');
+    return Object.fromEntries(
+      await Promise.all(
+        collectFiles(dist).map(async (path) => [path, await readFile(path, 'base64')] as const),
+      ),
+    );
+  }
+
+  /** Deploys, and returns the client manifest that the platform got. */
+  async function deployClientManifest(root: string, skipBuild = false): Promise<string> {
+    const captured = installPlatformMocks('owner', { uploadsClientManifest: true });
+    await runDeploy(root, { platform: 'void', skipBuild });
+    return captured.clientManifest!;
+  }
+
+  /** Prepares an artifact, and returns its client manifest after checking its entry. */
+  async function prepareClientManifest(root: string): Promise<string> {
+    const { artifact, assets } = await prepareDeployArtifact(root);
+    const bytes = Buffer.from(assets[CLIENT_MANIFEST], 'base64');
+    expect(artifact.assetManifest[CLIENT_MANIFEST]).toMatchObject({
+      md5: createHash('md5').update(bytes).digest('hex'),
+      size: bytes.length,
+    });
+    return bytes.toString();
+  }
+
+  const appConfig = (headers: string, inference = '') => `export default {
+  inference: { ${inference}build: 'vp build' },
+  routing: { headers: { ${headers} } },
+};`;
+  const NO_STORE = "'/assets/*.js': ['Cache-Control: no-store']";
+  /** Without a route, the build has no Worker and deploys as static files. */
+  const NO_WORKER = { 'routes/hello.ts': null };
+
+  it.each([
+    { app: 'a Worker app', inference: '', files: {} },
+    { app: 'a detected SPA', inference: '', files: NO_WORKER },
+    { app: 'a static site', inference: "appType: 'static', ", files: NO_WORKER },
+  ])(
+    'lists the fingerprinted files of $app whatever its header rules say',
+    async ({ inference, files }) => {
+      const root = await createFilesApp('ruled-app', {
+        ...files,
+        'void.config.ts': appConfig(NO_STORE, inference),
+      });
+      const first = await deployClientManifest(root);
+      expect(listsScript(first)).toBe(true);
+      const build = await readBuild(root);
+      // One build can be deployed again with other rules, and stays what it was.
+      await writeFile(join(root, 'void.config.ts'), appConfig('', inference));
+      expect(await deployClientManifest(root, true)).toBe(first);
+      expect(await prepareClientManifest(root)).toBe(first);
+      expect(await readBuild(root)).toEqual(build);
+    },
+  );
+
+  it('deploys a read-only build, and one whose client manifest is broken', async () => {
+    const root = await createFilesApp('odd-build-app', { 'void.config.ts': appConfig('') });
+    await deployClientManifest(root);
+    await writeFile(join(root, 'void.config.ts'), appConfig(NO_STORE));
+    const path = join(root, 'dist/client', CLIENT_MANIFEST);
+    await chmod(path, 0o444);
+    await chmod(dirname(path), 0o555);
+    try {
+      expect(listsScript(await deployClientManifest(root, true))).toBe(true);
+      expect(listsScript(await prepareClientManifest(root))).toBe(true);
+    } finally {
+      await chmod(dirname(path), 0o755);
+      await chmod(path, 0o644);
+    }
+    for (const broken of ['{ nope', '', 'null', '[]', '{"a":{"immutableFiles":"assets/a.js"}}']) {
+      await writeFile(path, broken);
+      expect(await prepareClientManifest(root)).toBe(broken);
+    }
+  });
+
+  it('marks a missing asset of an SPA with server routes, and changes nothing else', async () => {
+    const root = await createFilesApp('spa-miss-app', {
+      'vite.config.ts':
+        "import { voidPlugin } from 'void';\nexport default { plugins: [voidPlugin()] };",
+      'void.config.ts': "export default { inference: { build: 'vp build' } };",
+      'routes/api/gone.ts': 'export const GET = c => c.notFound();',
+      'routes/item/[id].ts': 'export const GET = c => c.text("no item", 404);',
+      'middleware/01.private.ts':
+        "export const paths = ['/assets/**'];\nexport default async (c, next) => c.req.path.includes('private') ? c.notFound() : next();",
+    });
+    const captured = installPlatformMocks();
+    await runDeploy(root, { platform: 'void' });
+    const ssr = join(root, 'dist/ssr');
+    const { manifest } = captured.finalizeBody!;
+    const modules = ['index.js'];
+    for (const path of collectFiles(ssr)) {
+      const file = toSlash(relative(ssr, path));
+      if (file.endsWith('.js') && file !== 'index.js') {
+        modules.push(file);
+      }
+    }
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        modulesRoot: ssr,
+        modules: await Promise.all(
+          modules.map(async (file) => ({
+            type: 'ESModule' as const,
+            path: join(ssr, file),
+            contents: await readFile(join(ssr, file), 'utf8'),
+          })),
+        ),
+        compatibilityDate: '2026-02-24',
+        compatibilityFlags: ['nodejs_als'],
+        // A Worker behind a platform's router tells it about a miss.
+        bindings: { __VOID_ACCESS_IDENTITY: '2' },
+        assets: {
+          directory: join(root, 'dist/client'),
+          binding: 'ASSETS',
+          run_worker_first: manifest?.assetConfig?.run_worker_first,
+          routerConfig: { has_user_worker: true },
+          assetConfig: { not_found_handling: 'none' },
+        },
+      }),
+    );
+    try {
+      const ask = async (path: string, accept: string) => {
+        const response = await runtime.dispatchFetch(`https://app.test${path}`, {
+          headers: { accept },
+        });
+        return {
+          status: response.status,
+          missing: response.headers.get('X-Void-Asset-Miss'),
+          shell: (await response.text()).includes('<script type="module"'),
+        };
+      };
+      const script = await ask('/assets/earlier-abcdefgh.js', '*/*');
+      expect(script).toEqual({ status: 404, missing: '1', shell: false });
+      // The build's folder never answers with the shell.
+      expect(await ask('/assets/customer.js', 'text/html')).toEqual(script);
+      expect(await ask('/deep/link', 'text/html')).toMatchObject({ status: 200, shell: true });
+      // A route or middleware that answers 404 keeps that answer, as on every other target.
+      for (const path of ['/api/gone', '/item/1.js', '/assets/private-abcdefgh.js']) {
+        for (const accept of ['text/html', '*/*']) {
+          const answer = await ask(path, accept);
+          expect(answer, path).toEqual({ status: 404, missing: null, shell: false });
+        }
+      }
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {
@@ -458,6 +671,13 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
     await restoreBuiltWorkerAfterTest();
+    const dist = resolveDistDir(fixture);
+    const wranglerPath = join(dist, resolveWorkerDirName(dist), 'wrangler.json');
+    const wrangler = JSON.parse(await readFile(wranglerPath, 'utf8')) as { assets?: object };
+    await writeFile(
+      wranglerPath,
+      JSON.stringify({ ...wrangler, assets: { ...wrangler.assets, html_handling: 'none' } }),
+    );
     const captured = installPlatformMocks();
 
     await runDeploy(fixture, { skipBuild: true });
@@ -465,6 +685,9 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     expect(captured.finalizeBody).not.toBeNull();
     expect(captured.finalizeBody!.manifest).toBeDefined();
     expect(captured.finalizeBody!.manifest?.pages).toBeUndefined();
+    // The framework set it for Cloudflare. A platform keeps its own default.
+    expect(captured.finalizeBody!.manifest?.assetConfig).toBeDefined();
+    expect(captured.finalizeBody!.manifest?.assetConfig).not.toHaveProperty('html_handling');
     // Every framework Worker is wrapped, so the wrapper takes credentials and answers readiness.
     expect(captured.finalizeBody!.manifest).toMatchObject({ workerReadiness: true });
   });

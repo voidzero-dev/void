@@ -35,12 +35,12 @@ Void publishes every file in the folder except:
 
 - `.git`, `.env*` (including `.envrc`), `.dev.vars` and `.dev.vars.*`, `.npmrc`, `.yarnrc` and `.yarnrc.yml`, at any depth. They hold repository history or credentials, so no deploy uploads them, whatever the app type.
 - `.DS_Store` files.
-- `_headers` and `_redirects` at the top of the folder, which Void reads as [header](./edge/headers.md#framework-headers-files) and [redirect](./edge/redirects.md#framework-redirects-files) rules instead of serving.
+- `_headers` and `_redirects` at the top of the folder, which Void reads as [header](./edge/headers.md#headers-files) and [redirect](./edge/redirects.md#framework-redirects-files) rules instead of serving.
 - `.assetsignore` itself. List other files to leave out in it, using `.gitignore` syntax. A `!` pattern there can’t bring back the private files above.
 
 A symlink in the folder stops the deploy, because it could point at a file outside the folder.
 
-**SPAs** (client-side single-page apps) serve `index.html` with a 200 status for paths that match no file, so client-side routing works out of the box. On a Void platform, missing files under the hashed assets folder (`/assets/`) return 404 instead. Detected when `vite` is a dependency and no backend files exist.
+**SPAs** (client-side single-page apps) serve `index.html` with a 200 status when a page is opened at a path that matches no file, so client-side routing works out of the box. Missing files under the hashed assets folder (`/assets/`) return 404 instead. Detected when `vite` is a dependency and no backend files exist.
 
 **Static sites** (static site generators like VitePress, Docusaurus, or any pre-built directory) produce per-page HTML files. Detected when a known SSG is a dependency, or when using the `--dir` flag.
 

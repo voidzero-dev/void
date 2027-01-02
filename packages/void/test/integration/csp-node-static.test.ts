@@ -32,7 +32,7 @@ describe('csp on a Node build', () => {
         target: 'node',
         csp: true,
         // A cookie added to the file changes its headers, not what it holds.
-        routing: { ...config.routing, headers: { '/static.html': ['Set-Cookie: seen=1; Path=/'] } },
+        routing: { ...config.routing, headers: { '/static': ['Set-Cookie: seen=1; Path=/'] } },
       }),
     );
     await mkdir(join(root, 'public'), { recursive: true });
@@ -62,7 +62,7 @@ describe('csp on a Node build', () => {
   });
 
   it('sends no policy on a static HTML file, whose inline script has no nonce to match', async () => {
-    const response = await fetch(`${base}/static.html`);
+    const response = await fetch(`${base}/static`);
     expect(response.status).toBe(200);
     expect(response.headers.get('set-cookie')).toBe('seen=1; Path=/');
     expect(await response.text()).toBe(STATIC_HTML);

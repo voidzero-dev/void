@@ -21,7 +21,7 @@ function writer(root: string) {
   };
 }
 
-it('emits native chunk exemptions for `/account/**` middleware', async () => {
+it('lets Cloudflare send scripts itself beside `/account/**` middleware', async () => {
   const { root, cleanup } = await createIsolatedPlayground(REPO, 'playground/react-pages');
   const write = writer(root);
   const env = { ...process.env };
@@ -69,12 +69,9 @@ export default { plugins: [voidPlugin(), voidReact()] };`,
     await write(middlewarePath, guard);
     await build();
 
-    const [firstRule, ...exemptions] = await readRules();
-    expect(firstRule).toBe('/**');
-    expect(exemptions.length).toBeGreaterThan(0);
-    for (const rule of exemptions) {
-      expect(rule).toMatch(/^!\/assets\/.+-[\w-]+\.js$/);
-    }
+    const rules = await readRules();
+    expect(rules).toEqual(expect.arrayContaining(['/account', '/account/*']));
+    expect(rules.filter((rule) => /^\/(?:\*|assets)/.test(rule))).toEqual(['/*%*', '/*//*']);
 
     await write(
       'src/paths.typecheck.ts',

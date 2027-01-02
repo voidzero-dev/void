@@ -1,18 +1,23 @@
 import {
   ACCESS_IDENTITY_BINDING,
+  decodeFilePath,
+  fetchMissingPathPage,
   redirectToHttps,
-  safeDecodePathname,
+  replaceNotFound,
+  requestsMissingPage,
   VoidHeader,
 } from '@void/edge';
+import type { MissingPathPages } from '@void/edge';
+import type { StoredPageStep } from '@void/isr/core';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AppCallEntry, DevAppCallEntry } from '../app-call/entry.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
-import { createManifestLoader } from './assets.ts';
-import type { ManifestLoader } from './assets.ts';
+import type { AppFiles } from './files.ts';
 import { isVoidInternalPath } from './internal-path.ts';
+import { serveForPlatform, serveWithPageCache } from './page-store.ts';
 import { withPrerender } from './prerender-context.ts';
 import {
   enterVoidRuntime,
@@ -22,112 +27,38 @@ import {
 } from './void-header-boundary.ts';
 import type { VoidRuntimeEntry } from './void-header-boundary.ts';
 
-// Native Void routing records intentional 404s before Hono wraps HEAD responses.
-export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
+/**
+ * Requests that nothing answered: for a missing file of the build, or for any other path. A 404 of a
+ * request that isn't here is the app's own.
+ */
+export const unanswered: WeakMap<Request, 'file' | 'path'> = new WeakMap();
+export const isMissingPath = (request: Request): boolean => unanswered.get(request) === 'path';
+/** Where rewrites led the requests in `unanswered`. One that isn't here kept its URL. */
+export const missedUrls: WeakMap<Request, string> = new WeakMap();
+/** A request that nothing answered, at the URL that nothing has and without its body. */
+export const missedRequest = (request: Request): Request => {
+  const { method, headers } = request;
+  return new Request(missedUrls.get(request) ?? request.url, { method, headers });
+};
 
 export type { AssetBinding } from '../env/bindings.ts';
 export type RuntimeEnvironment = Record<string, unknown> & { ASSETS?: AssetBinding };
-export type AssetFallbackOptions = {
-  assetsDir?: string;
-  serveSpaFallback?: boolean;
+type DevMissingPathPages = MissingPathPages & {
+  /** In dev, Vite's `base` if it isn't `/`. Vite has the app's files only below it. */
+  viteBase?: string;
+};
+export type AssetFallbackOptions = DevMissingPathPages & {
+  /** The app is a framework's, which doesn't record what it left unanswered. Any 404 can be a miss. */
+  isFramework?: boolean;
   notFound?: 'none' | '404-page' | 'single-page-application';
 };
-interface AssetContentTypes {
-  readonly [extension: string]: string | undefined;
-}
+/** Whether a path is in `.vite/`, where the build keeps its manifest. Only the app reads that. */
+export const isBuildRecord = (pathname: string): boolean =>
+  decodeFilePath(pathname).startsWith('/.vite/');
 
-const ASSET_CONTENT_TYPES: AssetContentTypes = {
-  '.avif': 'image/avif',
-  '.css': 'text/css; charset=utf-8',
-  '.gif': 'image/gif',
-  '.html': 'text/html; charset=utf-8',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.js': 'text/javascript; charset=utf-8',
-  '.json': 'application/json',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.txt': 'text/plain; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.webp': 'image/webp',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-};
-
-/** Apply native static policy before application middleware adds authored headers. */
-export function applyAssetCachePolicy(
-  request: Request,
-  asset: Response,
-  assetsDir = 'assets',
-  fingerprinted = false,
-): Response {
-  if (!['GET', 'HEAD'].includes(request.method) || ![200, 206, 304].includes(asset.status)) {
-    return asset;
-  }
-  const pathname = new URL(request.url).pathname;
-  const filename = pathname.slice(pathname.lastIndexOf('/') + 1);
-  const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase();
-  const headers = new Headers(asset.headers);
-  if (!headers.has('Content-Type') && ASSET_CONTENT_TYPES[extension]) {
-    headers.set('Content-Type', ASSET_CONTENT_TYPES[extension]);
-  }
-  const policy = headers.get('Cache-Control');
-  const directives = (policy ?? '')
-    .toLowerCase()
-    .split(',')
-    .map((part) => part.trim())
-    .sort();
-  const providerDefault = directives.join(',') === 'max-age=0,must-revalidate,public';
-  const hashed =
-    fingerprinted &&
-    pathname.startsWith('/' + assetsDir.replaceAll(/^\/+|\/+$/g, '') + '/') &&
-    extension !== '.html' &&
-    !(headers.get('Content-Type') ?? '').toLowerCase().includes('text/html');
-  if (!headers.has('Set-Cookie') && hashed && (!policy || providerDefault)) {
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  } else if (!policy) {
-    headers.set('Cache-Control', 'no-store');
-  }
-  // Cache API and fetch responses can have immutable headers. Preserve the
-  // original response and change only this application-owned wrapper.
-  return new Response(asset.body, { status: asset.status, statusText: asset.statusText, headers });
-}
-
-/** Public filenames are never evidence of a content fingerprint. */
-export function createAssetCachePolicy(
-  assetsDir?: string,
-  loadManifest: ManifestLoader = createManifestLoader(),
-): (request: Request, env: RuntimeEnvironment, asset: Response) => Promise<Response> {
-  let files: Set<string> | undefined;
-  return async (request, env, asset) => {
-    const path = new URL(request.url).pathname;
-    if (
-      !['GET', 'HEAD'].includes(request.method) ||
-      ![200, 206, 304].includes(asset.status) ||
-      !path.startsWith('/' + (assetsDir ?? 'assets').replaceAll(/^\/+|\/+$/g, '') + '/')
-    ) {
-      return applyAssetCachePolicy(request, asset, assetsDir);
-    }
-    if (!files) {
-      // Keep the lookup scoped to this request. A miss uses the conservative policy
-      // until a request successfully loads the manifest.
-      const manifest = await loadManifest(request, env).catch(() => null);
-      if (manifest) {
-        files ??= new Set(
-          Object.values(manifest).flatMap((entry) =>
-            Array.isArray(entry?.immutableFiles) ? entry.immutableFiles : [],
-          ),
-        );
-      }
-    }
-    const encoded = path.includes('%');
-    const decodedPath = encoded ? safeDecodePathname(path) : path;
-    const fingerprinted = (!encoded || decodedPath !== path) && files?.has(decodedPath.slice(1));
-    return applyAssetCachePolicy(request, asset, assetsDir, fingerprinted);
-  };
-}
+/** Whether a request opens a WebSocket. Some HTTP clients offer another protocol, such as `h2c`. */
+export const isWebSocketUpgrade = (request: Request): boolean =>
+  request.headers.get('upgrade')?.toLowerCase() === 'websocket';
 
 /**
  * Fetch the static file for a request from the `ASSETS` binding. An upgrade request gets a 404
@@ -135,41 +66,33 @@ export function createAssetCachePolicy(
  * handler that crashes Miniflare when it receives an upgrade.
  */
 export async function fetchStaticAsset(assets: AssetBinding, request: Request): Promise<Response> {
-  return request.headers.has('upgrade')
+  return isWebSocketUpgrade(request)
     ? new Response('Not Found', { status: 404 })
     : assets.fetch(request);
 }
 
-// These describe the app's own 404 body, not the page that replaces it.
-const BODY_HEADERS = new Set([
-  'content-encoding',
-  'content-length',
-  'content-type',
-  'etag',
-  'last-modified',
-  'transfer-encoding',
-]);
-
-/** Sends an HTML page in place of the app's 404, with the headers that rules and middleware set. */
-function replaceNotFound(notFound: Response, page: Response): Response {
-  const response = new Response(page.body, page);
-  response.headers.set('Cache-Control', 'no-store');
-  for (const [name, value] of notFound.headers) {
-    if (name === 'set-cookie') {
-      // A cookie from `public/_headers` can be on the page already.
-      if (!page.headers.getSetCookie().includes(value)) {
-        response.headers.append(name, value);
-      }
-    } else if (!BODY_HEADERS.has(name)) {
-      response.headers.set(name, value);
-    }
-  }
-  return response;
+/** Redirects `/` to Vite's `base`, as Vite does, when the app has nothing there. */
+function redirectToBase({ url }: Request, viteBase: string | undefined): Response | undefined {
+  const { pathname, search } = new URL(url);
+  return viteBase !== undefined && (pathname === '/' || pathname === '/index.html')
+    ? new Response(null, { status: 302, headers: { Location: viteBase + search } })
+    : undefined;
 }
 
+/** Asks for files below Vite's `base`. */
+const belowBase = (assets: AssetBinding, viteBase: string): Pick<AssetBinding, 'fetch'> => ({
+  fetch: (request) => {
+    const url = new URL(request.url);
+    url.pathname = viteBase + url.pathname.slice(1);
+    return assets.fetch(new Request(url, request));
+  },
+});
+
 /**
- * Look for a static file when the app has answered 404. The file can have another path than the asked
- * one. `runApp` runs the app, without this lookup, so that middleware for the file's path decides too.
+ * Look for a static file when the app has answered 404: a framework's app doesn't look for its files
+ * itself, and a Void app's list has only what the build wrote. The file can have another path than
+ * the asked one. `runApp` runs the app, without this lookup, so that middleware for the file's path
+ * decides too.
  */
 export function createAssetFallback(
   options: AssetFallbackOptions = {},
@@ -179,24 +102,36 @@ export function createAssetFallback(
   response: Response,
   runApp?: (request: Request) => Response | Promise<Response>,
 ) => Promise<Response> {
-  const cachePolicy = createAssetCachePolicy(options.assetsDir);
+  const isMiss = (request: Request, { status }: Response): boolean =>
+    status === 404 && (options.isFramework === true || isMissingPath(request));
+  // Then the binding has the shell for every path without a file, whoever asks.
+  const sendsShell = options.notFound === 'single-page-application' && !options.isFramework;
+  const { viteBase } = options;
   return async (request, env, response, runApp) => {
+    const { url, method, headers } = request;
     if (
-      response.status !== 404 ||
-      intentionalNotFoundRequests.has(request) ||
+      !isMiss(request, response) ||
       !env.ASSETS ||
-      (request.method !== 'GET' && request.method !== 'HEAD')
+      isBuildRecord(new URL(url).pathname) ||
+      (method !== 'GET' && method !== 'HEAD')
     ) {
       return response;
     }
-    const { url, method, headers } = request;
+    const redirect = redirectToBase(request, viteBase);
+    if (redirect) {
+      return redirect;
+    }
+    const missingRequest = missedRequest(request);
+    if (sendsShell && !requestsMissingPage(missingRequest)) {
+      return response;
+    }
     const asset = await fetchStaticAsset(env.ASSETS, new Request(url, { method, headers }));
     if (runApp && asset.redirected && asset.status !== 404) {
       // The binding followed a redirect, for example from `/admin.html` to `/admin`, so middleware
       // for that path decides too. A redirect back to the asked path would loop, so it doesn't count.
       const page = new Request(asset.url, request);
       const answer = await runApp(page);
-      const missed = answer.status === 404 && !intentionalNotFoundRequests.has(page);
+      const missed = isMiss(page, answer);
       // Pages sends a redirect for its client as a 200 with the redirect's status in a header.
       const status = Number(answer.headers.get(VoidHeader.PagesRedirect.name) ?? answer.status);
       const location = [301, 302, 303, 307, 308].includes(status) && answer.headers.get('location');
@@ -220,27 +155,52 @@ export function createAssetFallback(
       }
     }
     if (asset.status !== 404) {
-      return cachePolicy(request, env, asset);
+      return asset;
     }
-    const accept = request.headers.get('accept') ?? '';
-    if (options.serveSpaFallback && accept.includes('text/html')) {
-      const url = new URL('/index.html', request.url);
-      const index = await env.ASSETS.fetch(new Request(url, { method: request.method }));
-      if (index.status === 200) {
-        const res = replaceNotFound(response, index);
-        res.headers.set('Content-Type', 'text/html; charset=utf-8');
-        return res;
-      }
-    } else if (
-      !options.serveSpaFallback &&
+    if (!requestsMissingPage(missingRequest)) {
+      return response;
+    }
+    if (viteBase !== undefined && !new URL(url).pathname.startsWith(viteBase)) {
+      // Vite has these pages only below its base, and its answer says so. The app has its own.
+      return options.serveSpaFallback || options.notFoundPages?.length ? asset : response;
+    }
+    const assets = viteBase === undefined ? env.ASSETS : belowBase(env.ASSETS, viteBase);
+    const page = await fetchMissingPathPage(assets, missingRequest, response, options);
+    if (page) {
+      return page;
+    }
+    // The binding of a framework's app or behind a Void platform finds the 404 page itself.
+    if (
       options.notFound === '404-page' &&
-      accept.includes('text/html') &&
-      (asset.headers.get('content-type') ?? '').includes('text/html')
+      asset.headers.get('content-type')?.includes('text/html')
     ) {
-      return replaceNotFound(response, asset);
+      return replaceNotFound(response, asset, 404);
     }
     return response;
   };
+}
+
+/** Adds the pages for missing paths on a server whose app already knows every file. */
+export function withMissingPathPages(
+  app: Pick<WorkerFetchOptions['app'], 'fetch'>,
+  pages: DevMissingPathPages,
+): Pick<WorkerFetchOptions['app'], 'fetch'> {
+  const fetch: WorkerFetchOptions['app']['fetch'] = async (request, env, context) => {
+    const response = await app.fetch(request, env, context);
+    if (response.status !== 404 || !isMissingPath(request) || !env.ASSETS) {
+      return response;
+    }
+    const redirect = redirectToBase(request, pages.viteBase);
+    if (redirect) {
+      return redirect;
+    }
+    const missed = missedRequest(request);
+    const page =
+      requestsMissingPage(missed) &&
+      (await fetchMissingPathPage(env.ASSETS, missed, response, pages));
+    return page || response;
+  };
+  return { fetch };
 }
 
 /** Hide platform capabilities without copying bindings or changing application bindings. */
@@ -290,6 +250,7 @@ export type WorkerFetchOptions = {
       context: ExecutionContext,
     ) => Response | Promise<Response>;
   };
+  files: Pick<AppFiles, 'isBuildFile'>;
   assets: ReturnType<typeof createAssetFallback>;
   withRawEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
   withRuntimeEnv: (
@@ -335,7 +296,8 @@ export type WorkerFetchOptions = {
       request: Request,
       env: RuntimeEnvironment,
       ctx: ExecutionContext,
-      render: (request: Request) => Promise<Response>,
+      render: () => Promise<Response>,
+      page: StoredPageStep,
     ) => Promise<Response | null>;
   };
 };
@@ -389,6 +351,10 @@ export function createWorkerFetch(
         async () => {
           recordRuntimeCredentials(credentials);
           const userEnv = options.filterBindings(env);
+          // The entry deletes these unless a platform's router stripped the visitor's own.
+          const fromPlatform =
+            request.headers.has(VoidHeader.StoredPage.name) ||
+            request.headers.has(VoidHeader.PageHeaders.name);
           const render = async (req: Request): Promise<Response> => {
             if (appCall) {
               options.appCalls?.record(appCall);
@@ -432,29 +398,26 @@ export function createWorkerFetch(
           if (discovery) {
             return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
           }
+          if (fromPlatform) {
+            return serveForPlatform(request, render);
+          }
           if (isVoidInternalPath(getPath(request))) {
             return options.internalRoute(request, url.pathname, userEnv, ctx);
           }
-          // After the Void endpoints that tools and the platform call above, and
-          // before ISR, so a cached page is never served over HTTP. The
-          // build-time prerender runner fetches localhost, which is never redirected.
-          if (options.alwaysUseHttps) {
+          // After the Void endpoints that tools and the platform call above. The build-time prerender runner fetches localhost, which is never redirected.
+          // Only pages link to the build's files, and those already moved to HTTPS.
+          if (options.alwaysUseHttps && !options.files.isBuildFile(url.pathname)) {
             const redirect = redirectToHttps(request);
             if (redirect) {
               return redirect;
             }
           }
-          if (
-            options.isr &&
-            env.ISR_CACHE &&
-            request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
-          ) {
-            const cached = await options.isr.handle(request, env, ctx, render);
-            if (cached) {
-              return cached;
-            }
-          }
-          return render(request);
+          const { isr } = options;
+          return isr && env.ISR_CACHE && !isWebSocketUpgrade(request)
+            ? serveWithPageCache(request, render, (asked, page, renderPage) =>
+                isr.handle(asked, env, ctx, renderPage, page),
+              )
+            : render(request);
         },
         ctx,
       ),

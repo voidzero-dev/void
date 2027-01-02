@@ -63,6 +63,7 @@ describe('explicit deployment migration opt-out', () => {
         );
         const client = {
           preflight: async () => ({ needed: [], skipped: 0 }),
+          sendsFilesFirst: async () => false,
         } as unknown as PlatformClient;
         const project = { projectId: 'proj_test', slug: 'skip-sql' };
         upload.mockClear();

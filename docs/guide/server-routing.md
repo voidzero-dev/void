@@ -280,6 +280,21 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+To limit a file to some paths, export `paths`. Put `!` before a path to leave it out:
+
+```ts
+// middleware/01.logging.ts
+export const paths = ['/**', '!/assets/**'];
+```
+
+Without `paths`, middleware runs for every request, including each script, style and image, and starts your app each time. `/assets/` is the folder for the files that the build makes, unless you set Vite's `assetsDir`. `void deploy` tells you when middleware covers those files or [cached pages](./edge/revalidation.md#middleware-and-cached-pages), and which line skips the files.
+
+- Leave out the build's whole folder. With only a part of it, such as `!/assets/open/**`, middleware doesn't run for the files there, but every script in `/assets/` still starts your app.
+- An entry is an exact path or a folder ending in `/**`, with or without `!`. The order doesn't matter, and `!` always wins within a file. Other middleware files aren't affected.
+- For `public/about.html`, `/about` is the path of the file. `/about/` and `/about.html` are other paths, and they redirect to `/about`. So with `['/**', '!/about']`, middleware still runs for the redirects.
+- Leaving out a folder makes it public if this file is your sign-in check. That's fine for scripts of a public page, but it also covers anything you put in `public/assets/`.
+- A URL that could be read in more than one way, such as one with a doubled or an encoded slash, still runs the middleware.
+
 Cron jobs, queue batches and Void's other `/__void` endpoints don't go through global middleware or your routes, so a sign-in redirect or a catch-all route can't answer them. To log or time a job, [do it in the handler](./jobs.md#logging-and-timing).
 
 In development, Vite serves its own files and your source modules, such as `/src/main.tsx`, without running middleware. Source modules in a folder that a route, redirect or header rule covers go through it, as do requests for pages, API routes and every other path.
@@ -332,13 +347,13 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file exports `paths` and none of the patterns match the assets directory.
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, files outside these paths don't start the Worker when every global middleware file exports `paths`.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 
 Configured rewrites run before application middleware. If several URLs lead to a protected page, check access in its [loader](./pages-routing/loaders.md) and every [action](./pages-routing/actions-and-forms.md), including named actions. A `_middleware` file under `pages/` never protects a page. Void warns about it during development and build.
 
-Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Disable [shared ISR](./edge/revalidation.md) for protected URLs and any rewrite sources that serve them.
+Keep private content out of public assets and [prerendered output](./edge/prerendering.md). Middleware also runs before a [cached page](./edge/revalidation.md#middleware-and-cached-pages), but every visitor it lets through gets the same copy. Set the page's `revalidate` to `0` if its content depends on who asks.
 
 ### Directory middleware
 
@@ -365,9 +380,9 @@ The selected handler determines which middleware runs. A `HEAD` request uses the
 
 On Cloudflare, guards also run before a WebSocket upgrade or an ordinary request handled by the WebSocket file. When a rewrite reaches that file, its guard runs on the destination. Use direct upgrade URLs in development, where an allowed rewritten upgrade can return 500. Durable Object hooks and direct `getRoom()` calls do not go through route middleware.
 
-Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight, and Node production and preview serve `GET` and `HEAD` requests under `/assets/*` directly. Provider-served files and reserved endpoints also have their own handlers.
+Directory middleware runs when Void handles a route, including when a host strips a mount prefix first. Requests answered earlier skip it. For example, Vite can answer a CORS preflight. [Files answer before routes](./edge/static-assets.md#who-answers-a-url), but when a route in the directory matches a file's URL, the directory's middleware runs first. Reserved endpoints also have their own handlers.
 
-Keep private content out of public files and [prerendered output](./edge/prerendering.md). Set `routing.isr: false` or use an effective ISR TTL of zero for protected URLs and any rewrite sources that serve them. [ISR](./edge/revalidation.md) also applies to eligible HTTP routes and can answer before middleware runs.
+Keep private content out of public files and [prerendered output](./edge/prerendering.md). Directory middleware also runs before a [cached response](./edge/revalidation.md#middleware-and-cached-pages) of a route, but every visitor it lets through gets the same copy. If the response depends on who asks, set the header `x-revalidate: 0` on it.
 
 ### Per-route middleware
 

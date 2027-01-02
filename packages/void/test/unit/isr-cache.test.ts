@@ -32,6 +32,13 @@ import { createCspApp } from '../fixtures/csp-page-app.ts';
 
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
 // worker). Every key in this suite is scoped by the shared v3 protocol.
+/** An app without files. */
+const NO_FILES = {
+  answers: () => false,
+  mayBeInVite: () => false,
+  isInVite: async () => false,
+};
+
 const DPL = '11111111-1111-4111-8111-111111111111';
 const HOST = 'app.void.app';
 // A fixed, realistic epoch so `Date.now()` (faked) is deterministic.
@@ -245,6 +252,14 @@ const corruptCases: Array<{ name: string; seed: () => KvRecord }> = [
     seed: () => ({
       value: packEntry({}, 'x'),
       metadata: { s: 200, c: BASE, t: -5, p: SHARED_CACHE_POLICY_VERSION },
+    }),
+  },
+  {
+    // It can contain headers that middleware set for one visitor.
+    name: 'stored by a release that cached pages without running middleware',
+    seed: () => ({
+      value: packEntry({}, 'x'),
+      metadata: { s: 200, c: BASE, t: 60, p: 5 as unknown as typeof SHARED_CACHE_POLICY_VERSION },
     }),
   },
   {
@@ -1084,6 +1099,8 @@ describe('handleIsr', () => {
       const fromKv = await handleIsr(htmlRequest(), env, kvRun.ctx, OPTS, render);
       expect(await fromKv!.text()).toBe('<html>live</html>');
       expect(fromKv!.headers.get('x-isr-cache')).toBe('MISS');
+      // The live page is stored in the background, and must not replace the entry below.
+      await kvRun.flush();
 
       store.clear();
       edge.store.set(
@@ -1261,7 +1278,7 @@ describe('handleIsr', () => {
       const app = new Hono();
       const routing = createRoutingRuntime(app, { nodeTarget: true });
       app.use(routing.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
+      app.use(createPageRouteMarker(matchedRoutes, { files: NO_FILES, notFoundPage: false }));
       app.use(async (c, next) => {
         read(c);
         await next();

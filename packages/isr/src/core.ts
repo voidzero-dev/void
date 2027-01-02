@@ -4,8 +4,11 @@ import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } fr
  * Bump when a cached response accepted by an older writer can no longer be
  * proven safe to share. Readers reject entries from earlier policies instead
  * of replaying opaque bodies whose private headers were stripped at write time.
+ *
+ * 6: Middleware runs for stored pages. Entries of version 5 can contain headers that middleware set for
+ * one visitor, and pages that a fallback rule led to.
  */
-export const SHARED_CACHE_POLICY_VERSION = 5 as const;
+export const SHARED_CACHE_POLICY_VERSION = 6 as const;
 export const SHARED_CACHE_POLICY_HEADER = 'x-void-shared-cache-policy';
 
 /** Stamp an internal edge-cache representation with the policy that admitted it. */
@@ -72,6 +75,25 @@ export type IsrCacheEntry = Readonly<{
   headers: Record<string, string>;
   createdAt: number;
   ttl: number;
+}>;
+
+/**
+ * For an app that asks for the stored page only once its middleware let the request through. The
+ * page is stored as it left its handler, so nothing that middleware added for one visitor is in it.
+ * Whether it may be stored depends on the response that was sent: middleware can say that it's private.
+ */
+export type StoredPageStep = Readonly<{
+  /** The path of the page that answers. Middleware can have rewritten the request to it. */
+  path: string;
+  /** The visitor's URL, when a routing rule rewrote it. */
+  originalUrl: URL | null;
+  /**
+   * Calls `act` with the complete response, after all middleware, and sends what `act` returns. Not
+   * called when the app throws. `copyHeaders` are the ones to store the page with.
+   */
+  onSent: (act: (sent: Response, copyHeaders: Headers) => Response) => void;
+  /** Renders the page again through the whole app. */
+  refresh: (request: Request) => Promise<{ page: Response | undefined; sent: Response }>;
 }>;
 
 const PAGE_DATA_SCRIPT_RE =
@@ -384,6 +406,35 @@ export function hasSharedCacheOptOut(response: Response): boolean {
     const directive = part.split('=', 1)[0]?.trim().toLowerCase();
     return directive === 'private' || directive === 'no-store' || directive === 'no-cache';
   });
+}
+
+export const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+
+/**
+ * The response with a page that is stored now. A browser has to ask again for it, unless middleware
+ * or a header rule set another `Cache-Control`, which stays as it does on the stored copy.
+ */
+export function storedNowResponse(sent: Response, pageHeaders: Headers): Response {
+  const response = new Response(sent.body, sent);
+  const { headers } = response;
+  headers.set('x-isr-cache', 'MISS');
+  if (headers.get('cache-control') === pageHeaders.get('cache-control')) {
+    headers.set('cache-control', CLIENT_REVALIDATE_CACHE_CONTROL);
+  }
+  headers.delete('x-void-page-data');
+  return response;
+}
+
+/** Headers that the app or a platform's router sent as a list, in a header of its own. */
+export function readHeaderList(value: string): Headers {
+  const headers = new Headers();
+  const list: unknown = JSON.parse(value);
+  for (const pair of Array.isArray(list) ? list : []) {
+    if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') {
+      headers.append(pair[0], pair[1]);
+    }
+  }
+  return headers;
 }
 
 /** Return whether a complete render may be persisted in the shared ISR cache. */

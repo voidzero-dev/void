@@ -6,6 +6,7 @@ import {
   buildDeploymentAssetIndex,
   encodeDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { resolveAssetFilePolicies } from '../asset-segments/file-policies.ts';
 import { admitDeploymentAssets } from '../asset-segments/lifecycle.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetHash, deleteWorkerBundle } from '../assets.ts';
@@ -74,7 +75,12 @@ import { migrateDeploymentWorker } from './migrate-worker.ts';
 import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
-import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
+import {
+  requireActiveDeployAccess,
+  cutoverIntentKey,
+  parseCutoverMarker,
+  withdrawAssetCutover,
+} from './recovery.ts';
 import { UPLOAD_URL_TTL_SECONDS, projectPublicUrls } from './shared.ts';
 import { uploadDeploymentWorker } from './upload-worker.ts';
 
@@ -384,6 +390,7 @@ export async function runDeploymentPipeline(input: {
             errors.push(error);
           }
         }
+        await withdrawAssetCutover(context.env, projectId, currentDeploymentId);
         if (errors.length > 0) {
           throw new AggregateError(errors, 'one or more routing entries could not be restored');
         }
@@ -621,7 +628,11 @@ export async function runDeploymentPipeline(input: {
           currentLiveDeployment.asset_index !== null &&
           currentLiveDeployment.asset_index ===
             (await encodeDeploymentAssetIndex(
-              buildDeploymentAssetIndex(incomingAssetManifest, admission.locations),
+              buildDeploymentAssetIndex(
+                incomingAssetManifest,
+                admission.locations,
+                resolveAssetFilePolicies(incomingAssetManifest, manifest),
+              ),
             ).then(({ digest }) => digest));
         if (sameManifest && sameAssets) {
           projectDomains ??= await getDomainsByProjectId(context.get('db'), projectId);

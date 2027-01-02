@@ -500,7 +500,10 @@ A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platf
 - `browser` and `images` bind the platform's [Browser Run](../guide/image-generation.md) and [Images](../guide/images.md#void-platform) proxies when the platform enables them.
 - [`analytics_engine_datasets`](../guide/analytics-engine.md#void-platform) and [`media`](../guide/video.md#void-platform) work when the platform enables them. Each project gets datasets of its own.
 - [`void/ai`](../guide/ai.md) and a named [`ai` binding](../guide/ai.md#calling-the-binding-directly) both reach Workers AI through the platform proxy.
-- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits. The platform serves assets itself, so it skips `assets` and refuses `assets.run_worker_first`.
+- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`) and `version_metadata` apply as written, within the platform plan's limits.
+- `assets.run_worker_first` stops the deploy.
+- `assets.html_handling` applies to an app that uses Void routing and has a Worker. With `--skip-build`, the platform uses the value from the existing build. Static sites and framework apps ignore it.
+- Other `assets` settings are skipped, because the platform serves assets itself.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
 Keys such as `mtls_certificates` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.

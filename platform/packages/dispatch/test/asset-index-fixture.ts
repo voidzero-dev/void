@@ -4,7 +4,11 @@ import {
   assetIndexShardOf,
   assetManifestKey,
 } from '@voidcloud/api/asset-index-records';
-import type { AssetIndexShard, AssetIndexShardFile } from '@voidcloud/api/asset-index-records';
+import type {
+  AssetFilePolicy,
+  AssetIndexShard,
+  AssetIndexShardFile,
+} from '@voidcloud/api/asset-index-records';
 import { vi } from 'vite-plus/test';
 import type { Env } from '../src/env.ts';
 
@@ -60,7 +64,15 @@ export function writeShardedDeployment(
   projectId: string,
   deploymentId: string,
   files: Readonly<Record<string, string>>,
-  layout: Readonly<{ shards?: number; segmentBytes?: number }> = {},
+  layout: Readonly<{
+    shards?: number;
+    segmentBytes?: number;
+    /** What each file is sent with. Absent for a deployment from before the API stored it. */
+    policies?: Readonly<{
+      policies: ReadonlyArray<AssetFilePolicy>;
+      files: Readonly<Record<string, number>>;
+    }>;
+  }> = {},
 ): void {
   const paths = Object.keys(files).sort();
   const shardCount = layout.shards ?? assetIndexShardCount(paths.length);
@@ -94,10 +106,18 @@ export function writeShardedDeployment(
     if (segmentIndex === -1) {
       segmentIndex = shard.segments.push(segmentKeys[segment]) - 1;
     }
-    shard.files[path] = [segmentIndex, offset, size, fakeAssetHash(files[path])];
+    const policy = layout.policies?.files[path];
+    shard.files[path] =
+      policy === undefined
+        ? [segmentIndex, offset, size, fakeAssetHash(files[path])]
+        : [segmentIndex, offset, size, fakeAssetHash(files[path]), policy];
   }
   for (const [index, shard] of shards.entries()) {
-    const value: AssetIndexShard = { v: 1, ...shard };
+    const value: AssetIndexShard = {
+      v: 1,
+      ...shard,
+      ...(layout.policies && { policies: layout.policies.policies }),
+    };
     store.kv.set(assetIndexShardKey(deploymentId, index), JSON.stringify(value));
   }
   store.kv.set(assetManifestKey(deploymentId), JSON.stringify({ v: 2, shards: shardCount }));

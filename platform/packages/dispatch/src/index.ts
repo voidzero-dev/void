@@ -1,16 +1,24 @@
 import { errorMessage } from '@void/deploy-core';
 import { readJson, readText, within } from '@void/deploy-core/async';
 import {
+  anyMiddlewareMatcher,
   isClientManifest,
+  OTHER_CACHE_POLICY_HEADERS,
+  PUBLIC_FILE_CACHE_CONTROL,
+  replaceCachePolicy,
   isStaleBuildReload,
   matchLiteralPattern,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  namedFileUrl,
+  sendsNamedFile,
+  STORED_PAGE_PATH,
   VoidHeader,
 } from '@void/edge';
-import { appCallErrorResponse } from '@void/edge/app-call';
+import type { RewriteResult } from '@void/edge';
+import { appCallErrorResponse, isWebSocketUpgrade } from '@void/edge/app-call';
 import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
@@ -21,6 +29,7 @@ import {
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
+  jsonCacheResponse,
   pagesJsonFromCachedHtml,
 } from '@void/isr/runtime';
 import {
@@ -58,9 +67,17 @@ import type {
   ListedDeploymentAsset,
   ResolvedDeploymentAsset,
 } from './asset-index.ts';
+import {
+  answerWithFile,
+  isBuildPath,
+  isDeployedFile,
+  MissingFileBytes,
+  sendRecentFile,
+} from './deployed-file.ts';
+import type { DeployedFileAnswer, DeployedFileRequest } from './deployed-file.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
-import { applyHeaderRules } from './headers.ts';
+import { applyDeploymentHeaders, applyHeaderRules, applyPageHeaders } from './headers.ts';
 import { extractSubdomainSlug } from './hostname.ts';
 import {
   readIsrCache,
@@ -70,27 +87,29 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  optsOutOfStore,
+  pageToStore,
+  storedNowResponse,
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isPageRedirect,
   isSharedCacheableResponse,
-  markPagesJsonCachePolicy,
   usesCspNonce,
   markSharedCachePolicy,
   resolveRevalidateTtl,
   resolvePageTtl,
-  matchesLiteralPage,
   isDottedPathIsrEligible,
   shouldBypassIsr,
   isFrameworkDocumentRequest,
+  isHtmlResponse,
   extractPageDataFromHtml,
   normalizePageDataForJsonCache,
 } from './isr.ts';
 import { createLimitResponse } from './limit-response.ts';
 import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts';
 import type { FailureKind, RequestType } from './metering.ts';
-import { classifyPageView, isHtmlResponse } from './page-view.ts';
+import { classifyPageView } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { isProjectSuspended } from './project-suspension.ts';
@@ -109,6 +128,7 @@ import {
   DispatchTimeoutError,
   remainingTimeoutBudget,
   resolveTimeoutMs,
+  StaticAssetBudget,
   withDelayedHedge,
 } from './with-timeout.ts';
 
@@ -127,7 +147,6 @@ type QueueRelayHeaders = {
   'x-void-internal'?: string;
 };
 
-const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
 // The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
 const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
@@ -216,28 +235,6 @@ function staticAssetFailureResponse(kind: FailureKind): Response {
   });
 }
 
-function jsonCacheResponse(
-  pageData: string,
-  ttl: number,
-  state: 'HIT' | 'MISS',
-  build: string | null,
-): Response {
-  const response = new Response(pageData, {
-    headers: {
-      'content-type': 'application/json',
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      // Kept with the payload, so a client from another build skips this entry.
-      ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
-      Vary: 'X-VoidPages, X-VoidPages-Version',
-      'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
-      'x-isr-cache': state,
-    },
-  });
-  markPagesJsonCachePolicy(response.headers);
-  return response;
-}
-
 async function populateJsonEdgeCache(
   cache: Cache,
   cacheKey: Request,
@@ -252,10 +249,56 @@ async function populateJsonEdgeCache(
   if (!pageData) {
     return;
   }
-  await cache.put(
-    cacheKey,
-    jsonCacheResponse(pageData, ttl, state, response.headers.get(PAGES_BUILD_HEADER)),
+  await cache.put(cacheKey, jsonCacheResponse(pageData, ttl, state, response.headers));
+}
+
+/** A page as the edge cache keeps it. */
+function sharedPageCopy(page: Response, ttl: number): Response {
+  const headers = new Headers(page.headers);
+  headers.set('x-isr-cache', 'HIT');
+  headers.set('Cache-Control', `public, s-maxage=${ttl}, max-age=0, must-revalidate`);
+  markSharedCachePolicy(headers);
+  headers.delete('set-cookie');
+  headers.delete('x-void-page-data');
+  return new Response(page.clone().body, { status: page.status, headers });
+}
+
+/**
+ * Lets the app's middleware decide about a stored page. The page is the body of a request below
+ * `/__void/`, which no visitor can send, and the app answers it as the visitor's own request, with
+ * the page in place of rendering one. Null when the app doesn't know the request. `isUsed` is false
+ * when middleware answered, or when another page did.
+ */
+async function handOverStoredPage(
+  worker: Fetcher,
+  request: Request,
+  page: Response,
+  signal: AbortSignal,
+): Promise<{ answer: Response; isUsed: boolean } | null> {
+  const url = new URL(request.url);
+  url.pathname = STORED_PAGE_PATH + url.pathname;
+  const headers = new Headers(request.headers);
+  headers.delete(VoidHeader.PageHeaders.name);
+  headers.set(VoidHeader.StoredPage.name, JSON.stringify([...page.headers]));
+  const answer = await worker.fetch(
+    new Request(url, {
+      method: 'POST',
+      // A redirect from middleware is for the visitor.
+      redirect: 'manual',
+      headers,
+      body: page.body,
+      cf: request.cf,
+      signal,
+      // @ts-expect-error -- duplex required for streaming bodies in CF Workers
+      duplex: 'half',
+    }),
   );
+  const use = answer.headers.get(VoidHeader.StoredPage.name);
+  if (use !== null) {
+    return { answer, isUsed: use === 'used' };
+  }
+  await answer.body?.cancel();
+  return null;
 }
 
 type SharedIsrEntry = Readonly<{
@@ -283,6 +326,31 @@ async function deleteSharedIsrEntry(env: Env, entry: SharedIsrEntry): Promise<vo
   ]);
 }
 
+/** The path a rewrite leads to. A deployment without `filesFirst` was made for the rule's own text. */
+const rewrittenPath = (rewrite: RewriteResult, { filesFirst }: RoutingEntry): string =>
+  filesFirst ? rewrite.pathname : rewrite.destination;
+
+/** What the app is told about a rewritten request. */
+function rewriteHeaders(headers: Headers, rewrite: RewriteResult, originalUrl: string): void {
+  headers.set('X-Void-Original-URL', originalUrl);
+  headers.delete(VoidHeader.NamedFile.name);
+  if (sendsNamedFile(rewrite)) {
+    headers.set(VoidHeader.NamedFile.name, '1');
+  }
+}
+
+/** Whether the app has nothing at a path, so that a fallback rule applies. */
+function isUnansweredPath({ headers, status }: Response, routing: RoutingEntry): boolean {
+  const mark = headers.get('X-Void-No-Match');
+  if (routing.type !== 'void') {
+    return status === 404;
+  }
+  // An app with `filesFirst` marks every such answer, also the shell that it sends as a 200.
+  return routing.filesFirst
+    ? mark !== null && (status === 404 || headers.get('Cache-Control') === 'no-store')
+    : mark === '1' && status === 404;
+}
+
 async function applyWorkerFallbackRules(opts: {
   response: Response;
   worker: Pick<Fetcher, 'fetch'>;
@@ -294,11 +362,17 @@ async function applyWorkerFallbackRules(opts: {
   originalUrlHeader?: string;
   originalUrlVariant?: string;
   deadline?: Readonly<{ startedAt: number; timeoutMs: number }>;
+  /** Answers without the app when the rule leads to a file, with `filesFirst`. */
+  sendFile?: (fallback: RewriteResult) => Promise<DeployedFileAnswer>;
 }): Promise<{
   response: Response;
   pathname: string;
   originalUrlVariant?: string;
   applied: boolean;
+  /** Whether the rule named an HTML file. */
+  isNamedFile?: boolean;
+  /** The response is this answer, which has its header rules. */
+  file?: DeployedFileAnswer;
 }> {
   const unchanged = {
     response: opts.response,
@@ -306,10 +380,7 @@ async function applyWorkerFallbackRules(opts: {
     originalUrlVariant: opts.originalUrlVariant,
     applied: false,
   };
-  if (opts.response.status !== 404 || !opts.routing.fallbackRules?.length) {
-    return unchanged;
-  }
-  if (opts.routing.type === 'void' && opts.response.headers.get('X-Void-No-Match') !== '1') {
+  if (!opts.routing.fallbackRules?.length || !isUnansweredPath(opts.response, opts.routing)) {
     return unchanged;
   }
 
@@ -318,14 +389,20 @@ async function applyWorkerFallbackRules(opts: {
     return unchanged;
   }
 
+  void opts.response.body?.cancel();
+  const file = await opts.sendFile?.(fallback);
+  if (file?.response) {
+    return { ...unchanged, response: file.response, applied: true, file };
+  }
   const fallbackHeader = opts.originalUrlHeader ?? opts.originalRequestUrl;
   const originalUrlVariant =
     opts.originalUrlVariant ??
     buildVariantOriginalUrl(opts.originalRequestUrl, opts.pathname, opts.routing.queryAllowlist);
   const fallbackUrl = new URL(opts.url.toString());
-  fallbackUrl.pathname = fallback.destination;
+  const pathname = rewrittenPath(fallback, opts.routing);
+  fallbackUrl.pathname = pathname;
   const fallbackRequest = rebuildRequest(opts.dispatchReq, fallbackUrl.toString(), (headers) =>
-    headers.set('X-Void-Original-URL', fallbackHeader),
+    rewriteHeaders(headers, fallback, fallbackHeader),
   );
 
   return {
@@ -336,9 +413,10 @@ async function applyWorkerFallbackRules(opts: {
             dispatchDeadline(opts.deadline.timeoutMs, 'dispatch', opts.deadline.startedAt),
             (signal) => opts.worker.fetch(fallbackRequest, { signal }),
           ),
-    pathname: fallback.destination,
+    pathname,
     originalUrlVariant,
     applied: true,
+    isNamedFile: sendsNamedFile(fallback),
   };
 }
 
@@ -376,7 +454,7 @@ function resolveCachedWfpFallbackPathname(
   requestHost: string,
 ): string | undefined {
   const fallback = applyRoutingRules(pathname, routing.fallbackRules, requestHost);
-  return fallback?.type === 'rewrite' ? fallback.destination : undefined;
+  return fallback?.type === 'rewrite' ? rewrittenPath(fallback, routing) : undefined;
 }
 
 // CF's error text for WC-4511 asset dedupe poisoning. Not guaranteed
@@ -442,7 +520,7 @@ async function serveRecentDeploymentAsset(
         return list && readText(list.body, { limit: RECENT_ASSET_DEPLOYMENTS_READ_LIMIT, signal });
       },
     );
-    const deploymentIds = raw ? readRecentAssetDeployments(raw) : [];
+    const deploymentIds = readRecentAssetDeployments(raw).deployments;
     // Newest first, one at a time: the first other deployment usually has it.
     for (const deploymentId of deploymentIds) {
       if (deploymentId === routedId) {
@@ -455,7 +533,7 @@ async function serveRecentDeploymentAsset(
           env,
           deploymentId,
           routing.projectId,
-          remainingTimeoutBudget(startedAt, timeoutMs),
+          new StaticAssetBudget(remainingTimeoutBudget(startedAt, timeoutMs)),
           RECENT_DEPLOYMENT_MANIFEST_CACHE_TTL,
         );
         if (assetIndex) {
@@ -523,6 +601,72 @@ async function serveRecentDeploymentAsset(
   }
 }
 
+/** What describes the body of a missing file's answer. */
+const MISSING_FILE_HEADERS = [
+  'Accept-Ranges',
+  'Content-Digest',
+  'Content-Disposition',
+  'Content-Encoding',
+  'Content-Length',
+  'Content-MD5',
+  'Content-Range',
+  'Content-Type',
+  'Digest',
+  'ETag',
+  'Last-Modified',
+  'Repr-Digest',
+  'Transfer-Encoding',
+];
+
+/**
+ * Whether an answer says that nothing has this path, so that no header rule may make it last. Takes
+ * the app's own response: a rule isn't its choice.
+ */
+function isMissingPath(
+  { headers, status }: Response,
+  isAppFirst: boolean,
+  isInBuild: boolean,
+): boolean {
+  const policy = headers.get('Cache-Control');
+  const isMarked = headers.has('X-Void-No-Match') || headers.get('X-Void-Asset-Miss') === '1';
+  if (status !== 404) {
+    // A Void app sends its shell for a missing path. Another app's answer that was passed on can have
+    // the mark too, and keeps the policy it came with.
+    return isMarked && policy === 'no-store';
+  }
+  if (isMarked || policy === 'no-store') {
+    return true;
+  }
+  // A framework, and an app that an older Void built, says nothing. Then it's a missing file of the
+  // build, unless the app chose a policy. Cloudflare's own 404 page has the default one.
+  return (
+    isInBuild &&
+    !isAppFirst &&
+    (policy === null || policy === PUBLIC_FILE_CACHE_CONTROL) &&
+    !OTHER_CACHE_POLICY_HEADERS.some((name) => headers.has(name))
+  );
+}
+
+/**
+ * The app's answer with the header rules of the path that answered, which a fallback rule can have
+ * changed. `received` is the answer as the app sent it.
+ */
+function applyAnswerHeaders(
+  answer: Response,
+  pathname: string,
+  routing: RoutingEntry,
+  { received = answer, isAppFirst }: { received?: Response; isAppFirst: boolean },
+): Response {
+  const ruled = applyDeploymentHeaders(answer, pathname, routing);
+  if (!routing.filesFirst || !isMissingPath(received, isAppFirst, isBuildPath(routing, pathname))) {
+    return ruled;
+  }
+  // The next deploy can add it, so no rule may make that last.
+  const kept = new Response(ruled.body, ruled);
+  replaceCachePolicy(kept.headers, 'no-store');
+  return kept;
+}
+
 // Serve the requested asset from platform R2/KV using the mirror written
 // on deploy. Returns null if the routing entry lacks a manifest, the
 // manifest is missing from KV, or the path/hash cannot be resolved. The
@@ -543,7 +687,7 @@ async function serveWfpAssetFallback(
     env,
     routing.assetManifestId,
     routing.projectId,
-    timeoutMs,
+    new StaticAssetBudget(timeoutMs),
   );
   if (!assetIndex) {
     return null;
@@ -830,7 +974,9 @@ const dispatcher = {
     }
     // Keep omission distinct from false so a future platform default can change
     // without overriding an application's explicit opt-out.
-    if (routing.alwaysUseHttps ?? false) {
+    // Only pages link to the build's files, and those already moved to HTTPS.
+    const skipsHttps = routing.filesFirst === true && isBuildPath(routing, url.pathname);
+    if ((routing.alwaysUseHttps ?? false) && !skipsHttps) {
       const redirect = redirectToHttps(request);
       if (redirect) {
         return redirect;
@@ -856,7 +1002,8 @@ const dispatcher = {
       return createErrorResponse(request, 404, 'Not Found', { 'Cache-Control': 'no-store' });
     }
     // Anyone can make up a project's subdomains, so they would fill the shared caches, and an app
-    // that caches one by mistake would show it to others. Every request there reaches the app.
+    // that caches one by mistake would show it to others. Files don't change with the name, but
+    // pages render for every request there.
     const usesSharedCache = !subdomainSlug;
     // Only a GET outside a preview and a project's subdomains can be a page view. Start the
     // setting read now so it has usually finished by the time `meter()` runs.
@@ -903,7 +1050,7 @@ const dispatcher = {
             env,
             deploymentId,
             routing.projectId,
-            2000,
+            new StaticAssetBudget(2000),
           );
           const asset = await assetIndex?.file(path);
           return asset
@@ -1038,6 +1185,23 @@ const dispatcher = {
     //     user code expects to see the actual URL the client sent.
     let originalUrlVariant: string | undefined;
     let originalUrlHeader: string | undefined;
+    let isNamedFile = false;
+    const rewriteTo = (rewrite: RewriteResult): void => {
+      // Destination shape (path-absolute, no `//`, no `?`) is enforced by
+      // the framework validator and re-checked by the API on manifest ingest
+      // (see `packages/api/src/routes/deploy.ts`). Dispatch trusts those two
+      // gates and does not re-validate here.
+      originalUrlHeader = request.url;
+      originalUrlVariant ??= buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
+      pathname = rewrittenPath(rewrite, routing);
+      url.pathname = pathname;
+      isNamedFile = sendsNamedFile(rewrite);
+      // The request the worker + ISR should see: the rewritten URL + the original-URL header.
+      workerRequest = rebuildRequest(workerRequest, url.toString(), (headers) =>
+        rewriteHeaders(headers, rewrite, request.url),
+      );
+    };
+    let workerRequest = request;
     if (routing.redirectRules?.length) {
       const result = applyRoutingRules(pathname, routing.redirectRules, url.hostname);
       if (result?.type === 'redirect') {
@@ -1047,30 +1211,114 @@ const dispatcher = {
         );
       }
       if (result?.type === 'rewrite') {
-        // Destination shape (path-absolute, no `//`, no `?`) is enforced by
-        // the framework validator and re-checked by the API on manifest ingest
-        // (see `packages/api/src/routes/deploy.ts`). Dispatch trusts those two
-        // gates and does not re-validate here.
-        originalUrlHeader = request.url;
-        originalUrlVariant = buildVariantOriginalUrl(request.url, pathname, routing.queryAllowlist);
-        pathname = result.destination;
-        url.pathname = pathname;
+        rewriteTo(result);
       }
     }
 
-    // If rewritten, build the request the worker + ISR should see (rewritten
-    // URL + original-URL header).
-    let workerRequest = request;
-    if (originalUrlHeader) {
-      workerRequest = rebuildRequest(request, url.toString(), (headers) =>
-        headers.set('X-Void-Original-URL', originalUrlHeader),
+    // The app's middleware runs before a stored page, and the app says which headers of an answer are
+    // the page's own. An app from before that leaves both to the router.
+    const takesStoredPages = routing.pageMiddleware !== undefined;
+    if (
+      takesStoredPages &&
+      request.method === 'GET' &&
+      (routing.revalidate || routing.pages?.length) &&
+      usesSharedCache &&
+      !shouldBypassIsr(request)
+    ) {
+      workerRequest = rebuildRequest(workerRequest, workerRequest.url, (headers) =>
+        headers.set(VoidHeader.PageHeaders.name, '1'),
       );
     }
 
     // Shared asset caches must not skip middleware on worker-first paths, even
     // when an older deployment or an allowed request already populated them.
-    const workerFirst = workerRunsBeforeAssets(routing, pathname);
+    let workerFirst = workerRunsBeforeAssets(routing, pathname);
+    // With `filesFirst`, a deployed file answers before the page cache and the app, except where the
+    // deploy says that the app sees the request first.
+    let appFirst = isWebSocketUpgrade(request) || workerFirst;
+    const budget = new StaticAssetBudget(timeoutMs);
+    let fileRequest: DeployedFileRequest = {
+      env,
+      ctx,
+      request,
+      routing,
+      pathname,
+      isNamedFile,
+      usesSharedCache,
+      timeoutMs,
+      budget,
+      read: (asset, path, deploymentId, budgetMs) =>
+        fetchStaticAsset(env, asset, path, routing.projectId, deploymentId, budgetMs),
+      readFromAssetLayer: async (path, range) => {
+        if (!routing.workerName || workerRunsBeforeAssets(routing, path)) {
+          return null;
+        }
+        return within(dispatchDeadline(budget.remaining(), 'static-asset'), (signal) =>
+          getWorker(env, routing).fetch(
+            new Request(new URL(path, url), range ? { headers: { Range: range } } : {}),
+            { signal },
+          ),
+        );
+      },
+    };
+    /** A fallback's destination gets what it would get as a request, except for another fallback. */
+    const fallbackRequest = (rewrite: RewriteResult): DeployedFileRequest => ({
+      ...fileRequest,
+      routing: { ...routing, fallbackRules: undefined },
+      pathname: rewrite.pathname,
+      isNamedFile: sendsNamedFile(rewrite),
+    });
+    // The app has this deployment's files too, so it answers when they can't be read here.
+    const sendFallbackFile = async (rewrite: RewriteResult): Promise<DeployedFileAnswer> =>
+      routing.filesFirst && !workerRunsBeforeAssets(routing, rewrite.pathname)
+        ? answerWithFile({
+            ...fallbackRequest(rewrite),
+            budget: new StaticAssetBudget(timeoutMs),
+          }).catch(() => ({}))
+        : {};
+    const meterFileAnswer = (response: Response, { sendsFile }: DeployedFileAnswer): Response =>
+      sendsFile ? meterAppAnswer(response) : meter(response);
+    // Whether a deployed file is at this path, which metering needs of a path that the app answers.
+    let isFile: boolean | undefined;
+    if (routing.filesFirst) {
+      try {
+        if (!appFirst) {
+          let answer = await answerWithFile(fileRequest);
+          if (answer.fallback) {
+            fileRequest = fallbackRequest(answer.fallback);
+            rewriteTo(answer.fallback);
+            workerFirst = workerRunsBeforeAssets(routing, pathname);
+            appFirst = workerFirst;
+            answer = workerFirst ? {} : await answerWithFile(fileRequest);
+          }
+          if (answer.response) {
+            return meterFileAnswer(answer.response, answer);
+          }
+          isFile = answer.isFile;
+        } else if (routing.ssr === true && hasExtension(pathname)) {
+          isFile = await isDeployedFile(fileRequest).catch(() => undefined);
+        }
+        if (routing.staticDeploymentId) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+        }
+      } catch (error) {
+        if (error instanceof DispatchTimeoutError) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
+        }
+        if (error instanceof MissingFileBytes) {
+          logStaticAssetMissing(routing, error.path, error.asset);
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+        }
+        if (error instanceof StaticAssetReadError) {
+          return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_ERROR);
+        }
+        throw error;
+      }
+    }
+
+    // Everything about files from here on is for a deployment without `filesFirst`.
     const hashedAssetRequest = Boolean(
+      !routing.filesFirst &&
       routing.hashedAssetsPrefix &&
       request.method === 'GET' &&
       // An HTML response can be the SPA shell even when the request looks like a hashed document.
@@ -1205,7 +1453,7 @@ const dispatcher = {
               env,
               routing.staticDeploymentId,
               routing.projectId,
-              remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
+              new StaticAssetBudget(remainingTimeoutBudget(staticAssetStartedAt, timeoutMs)),
             );
             listed = assetIndex && (await findListedAsset(assetIndex, pathname));
           } catch (err) {
@@ -1376,6 +1624,36 @@ const dispatcher = {
           jsonKey: jsonCacheKey,
         };
         sharedIsrEntry = isrEntry;
+        // Null when the app doesn't take the copy, as an app from before the cutover doesn't.
+        const sendStoredPage = async (
+          copy: Response,
+          onSent?: (isPage: boolean) => void,
+        ): Promise<Response | null> => {
+          const stored = clientRevalidateResponse(copy);
+          // A page that answers for a path without one has its own header rules, not that path's.
+          const answeredPath = copy.headers.get(VoidHeader.FallbackPath.name) ?? pathname;
+          try {
+            const sent = anyMiddlewareMatcher(routing.pageMiddleware ?? [])(pathname)
+              ? await within(dispatchDeadline(workerTimeoutMs, 'dispatch'), (signal) =>
+                  handOverStoredPage(getWorker(env, routing), workerRequest, stored, signal),
+                )
+              : { answer: stored, isUsed: true };
+            if (!sent) {
+              return null;
+            }
+            const { answer, isUsed } = sent;
+            requestType = 'isr';
+            // Middleware can also refuse or redirect after it called `next()`.
+            onSent?.(isUsed && (answer.ok || answer.status === 304));
+            return meter(applyPageHeaders(answer, answeredPath, routing));
+          } catch (error) {
+            if (error instanceof DispatchTimeoutError) {
+              requestType = 'isr';
+              return meterWorkerTimeout();
+            }
+            throw error;
+          }
+        };
 
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
@@ -1398,8 +1676,10 @@ const dispatcher = {
               request.headers.get(PAGES_BUILD_HEADER),
             )
           ) {
-            requestType = 'isr';
-            return meter(clientRevalidateResponse(jsonEntry));
+            const answer = await sendStoredPage(jsonEntry);
+            if (answer) {
+              return answer;
+            }
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
         } else {
@@ -1430,7 +1710,10 @@ const dispatcher = {
                 repairResult.failureKind,
               );
             }
-            return meter(clientRevalidateResponse(edgeCached));
+            const answer = await sendStoredPage(edgeCached);
+            if (answer) {
+              return answer;
+            }
           }
           if (edgeCached) {
             await cache.delete(cacheKey);
@@ -1467,8 +1750,8 @@ const dispatcher = {
                 repairResult.failureKind,
               );
             }
-            if (stale) {
-              const staleCacheResponse = cacheResponse.clone();
+            const kept = stale ? cacheResponse.clone() : undefined;
+            const refresh = (staleCacheResponse: Response) => {
               // Refresh from the key's own URL, not the triggering one.
               let revalidateRequest = workerRequest;
               if (unlisted) {
@@ -1499,12 +1782,23 @@ const dispatcher = {
                   }
                 }),
               );
-            }
+            };
             requestType = 'isr';
             if (!stale) {
               ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
             }
-            return meter(clientRevalidateResponse(cacheResponse));
+            const answer = await sendStoredPage(cacheResponse, (isPage) => {
+              // The refresh sends this visitor's request. If middleware redirected or refused it, the
+              // refresh would get the same response, and delete the stored page.
+              if (kept && isPage) {
+                refresh(kept);
+              } else {
+                void kept?.body?.cancel();
+              }
+            });
+            if (answer) {
+              return answer;
+            }
           }
 
           // Cache miss: render via worker, cache in background
@@ -1556,7 +1850,8 @@ const dispatcher = {
                 response: workerResponse,
                 worker,
                 dispatchReq: workerRequest,
-                routing,
+                routing: fileRequest.routing,
+                sendFile: sendFallbackFile,
                 pathname,
                 url,
                 originalRequestUrl: request.url,
@@ -1569,6 +1864,9 @@ const dispatcher = {
                 return meterWorkerTimeout();
               }
               throw error;
+            }
+            if (fallbackResult.file) {
+              return meterFileAnswer(fallbackResult.response, fallbackResult.file);
             }
             if (fallbackResult.applied) {
               missFallbackApplied = true;
@@ -1594,37 +1892,15 @@ const dispatcher = {
             return meter(workerResponse);
           }
           const ttl = resolveRevalidateTtl(workerResponse, isrTtl);
-          // Only a full 200 may enter the shared full-response cache. `.ok` is
-          // 200–299 (INCLUDING 206 Partial Content), which would poison the entry.
-          // Also gate on the POST-fallback pathname: a fallback that rewrote the
-          // page 404 into a 200 from `/api/*` must never be cached under the
-          // original page URL (an `/api` body is per-request dynamic). Never cache
-          // a response that DECLARES itself uncacheable via Cache-Control
-          // (private/no-store/no-cache). Finally — the shared-cache-safety gate —
-          // when a FALLBACK was APPLIED the render may enter the ORIGINAL page key
-          // ONLY when the fallback TARGET is the WINNING EXACT declared literal ISR
-          // page AND the render is HTML (see `isFallbackTargetCacheable`). Any other
-          // target — a dotted `text/html` shell (`/account.html`), an undeclared
-          // extensionless target (e.g. `/* → /graphql`), a catch-all/param page
-          // match — is INDISTINGUISHABLE here from a per-user dynamic endpoint, so it
-          // is NOT shared-cached (it is still SERVED live). Positive identification —
-          // never the mere ABSENCE of an opt-out header — is required: a
-          // user-configured rewrite to a private endpoint must not be able to poison
-          // the page key just by omitting Cache-Control.
-          if (
-            !unlisted &&
-            ttl > 0 &&
-            isSharedCacheableResponse(workerResponse) &&
-            (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
-            !isApiPath(effectiveMissPathname) &&
-            (!missFallbackApplied ||
-              isFallbackTargetCacheable(
-                routing.pages,
-                effectiveMissPathname,
-                workerResponse,
-                routing.pathRevalidate,
-              ))
-          ) {
+          const page = unlisted
+            ? null
+            : pageToStore(workerResponse, {
+                app: routing,
+                ttl,
+                path: effectiveMissPathname,
+                fallbackFrom: missFallbackApplied ? pathname : undefined,
+              });
+          if (page) {
             ctx.waitUntil(
               writeIsrCache(
                 env,
@@ -1632,38 +1908,27 @@ const dispatcher = {
                 isrDeploymentId,
                 url.hostname,
                 pathname,
-                workerResponse,
+                page,
                 ttl,
                 isrOriginalUrlVariant,
               ),
             );
-            ctx.waitUntil(populateJsonEdgeCache(cache, jsonCacheKey, workerResponse, ttl, 'HIT'));
-            const cacheHeaders = new Headers(workerResponse.headers);
-            cacheHeaders.set(
-              'Cache-Control',
-              `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
-            );
-            cacheHeaders.set('x-isr-cache', 'MISS');
-            markSharedCachePolicy(cacheHeaders);
-            cacheHeaders.delete('x-void-page-data');
-            cacheHeaders.delete('set-cookie');
+            ctx.waitUntil(populateJsonEdgeCache(cache, jsonCacheKey, page, ttl, 'HIT'));
             // Later requests read this copy from the edge, so it is stored as a HIT;
             // only this client response reports the MISS.
-            const edgeHeaders = new Headers(cacheHeaders);
-            edgeHeaders.set('x-isr-cache', 'HIT');
-            const cacheResponse = new Response(workerResponse.clone().body, {
-              status: workerResponse.status,
-              headers: edgeHeaders,
-            });
-            ctx.waitUntil(cache.put(cacheKey, cacheResponse.clone()));
+            ctx.waitUntil(cache.put(cacheKey, sharedPageCopy(page, ttl)));
+            if (page !== workerResponse) {
+              void page.body?.cancel();
+            }
 
-            const clientHeaders = new Headers(cacheHeaders);
-            clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-            const clientResponse = new Response(workerResponse.body, {
-              status: workerResponse.status,
-              headers: clientHeaders,
-            });
-            return meter(clientResponse, workerResponseFailureKind);
+            return meter(
+              applyPageHeaders(
+                storedNowResponse(workerResponse, page.headers),
+                effectiveMissPathname,
+                routing,
+              ),
+              workerResponseFailureKind,
+            );
           }
           if (
             workerResponse.status === 200 &&
@@ -1674,7 +1939,14 @@ const dispatcher = {
           ) {
             ctx.waitUntil(purgePoisonedIsrEntry());
           }
-          return meter(workerResponse, workerResponseFailureKind);
+          return meter(
+            routing.filesFirst
+              ? applyAnswerHeaders(workerResponse, effectiveMissPathname, routing, {
+                  isAppFirst: appFirst,
+                })
+              : workerResponse,
+            workerResponseFailureKind,
+          );
         }
       }
     }
@@ -1778,7 +2050,7 @@ const dispatcher = {
           env,
           routing.staticDeploymentId,
           routing.projectId,
-          timeoutMs,
+          new StaticAssetBudget(timeoutMs),
         );
         if (!assetIndex) {
           return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
@@ -1958,51 +2230,50 @@ const dispatcher = {
         isEventStream = isEventStreamResponse(response);
       }
 
-      // Requests the shared cache skips (credentials, Range) reach here.
-      const recoverableMiss =
+      // This deployment doesn't have a file of the build. Requests the shared cache skips (credentials,
+      // Range) reach here too.
+      const isExplicitMiss =
+        routing.type === 'void' &&
+        response.status === 404 &&
+        response.headers.get('X-Void-Asset-Miss') === '1';
+      let recent: Response | null = null;
+      let recentLookupMs = 0;
+      if (routing.filesFirst) {
+        // Middleware decides about a path it matches, so there only the app can say that a file is
+        // missing. Elsewhere the app is asked when the list of files can't be read.
+        const isMiss = appFirst
+          ? isExplicitMiss
+          : isFile === undefined && isHashedAssetMiss(response);
+        if (isMiss && !responseFailureKind && isBuildPath(routing, pathname)) {
+          const lookupStartedAt = Date.now();
+          recent = await sendRecentFile(fileRequest);
+          recentLookupMs = Date.now() - lookupStartedAt;
+        }
+      } else if (
         hashedAssetRequest &&
         !responseFailureKind &&
         (workerFirst
-          ? routing.type === 'void' &&
-            response.status === 404 &&
-            response.headers.get('X-Void-Asset-Miss') === '1'
+          ? isExplicitMiss
           : // The stub's repair above may have found the asset already.
-            isHashedAssetMiss(response) || response === (await recentAsset));
-      if (recoverableMiss) {
-        const recent = await findRecentAsset();
-        if (recent) {
-          const asset = applyHeaderRules(recent, pathname, routing.headerRules);
-          if (workerFirst) {
-            // Preserve middleware headers, including cookies, but describe the recovered bytes.
-            const headers = new Headers(response.headers);
-            for (const name of [
-              'Content-Type',
-              'Content-Encoding',
-              'Content-Length',
-              'Content-Range',
-              'Content-Disposition',
-              'Content-Digest',
-              'Repr-Digest',
-              'Digest',
-              'Content-MD5',
-              'ETag',
-              'Last-Modified',
-              'Transfer-Encoding',
-              'Accept-Ranges',
-            ]) {
-              headers.delete(name);
-            }
-            for (const [name, value] of asset.headers) {
-              headers.set(name, value);
-            }
-            headers.set('Cache-Control', 'private, no-store');
-            headers.delete('CDN-Cache-Control');
-            headers.delete('Cloudflare-CDN-Cache-Control');
-            headers.delete('Surrogate-Control');
-            return meterAppAnswer(new Response(asset.body, { status: asset.status, headers }));
-          }
-          return meterAppAnswer(asset);
+            isHashedAssetMiss(response) || response === (await recentAsset))
+      ) {
+        const asset = await findRecentAsset();
+        recent = asset && applyHeaderRules(asset, pathname, routing.headerRules);
+      }
+      if (recent && !appFirst) {
+        return meterAppAnswer(recent);
+      }
+      if (recent) {
+        // Preserve middleware headers, including cookies, but describe the recovered bytes.
+        const headers = new Headers(response.headers);
+        for (const name of MISSING_FILE_HEADERS) {
+          headers.delete(name);
         }
+        for (const [name, value] of recent.headers) {
+          headers.set(name, value);
+        }
+        replaceCachePolicy(headers, 'private, no-store');
+        return meterAppAnswer(new Response(recent.body, { status: recent.status, headers }));
       }
 
       // routing.fallbackRules — for static deployments these fire post-asset.
@@ -2015,22 +2286,32 @@ const dispatcher = {
       // check). Hoist the flag out here — mirrors the miss-write's
       // `missFallbackApplied`.
       let writebackFallbackApplied = false;
+      const askedPathname = pathname;
+      const fallbackDeadline = workerDeadline && {
+        ...workerDeadline,
+        startedAt: workerDeadline.startedAt + recentLookupMs,
+      };
       if (!isEventStream) {
         const fallbackResult = await applyWorkerFallbackRules({
           response,
           worker,
           dispatchReq: dispatchReqForFallback,
-          routing,
+          routing: fileRequest.routing,
+          sendFile: sendFallbackFile,
           pathname,
           url,
           originalRequestUrl: request.url,
           originalUrlHeader,
           originalUrlVariant,
-          deadline: workerDeadline,
+          deadline: fallbackDeadline,
         });
+        if (fallbackResult.file) {
+          return meterFileAnswer(fallbackResult.response, fallbackResult.file);
+        }
         if (fallbackResult.applied) {
           writebackFallbackApplied = true;
           pathname = fallbackResult.pathname;
+          isNamedFile = fallbackResult.isNamedFile === true;
           url.pathname = pathname;
           originalUrlVariant = fallbackResult.originalUrlVariant;
           response = fallbackResult.response;
@@ -2042,7 +2323,7 @@ const dispatcher = {
               pathname,
               response,
               userAgent: request.headers.get('user-agent'),
-              deadline: workerDeadline,
+              deadline: fallbackDeadline,
             });
             response = assetFallbackResult.response;
             ({ timedOut } = assetFallbackResult);
@@ -2097,10 +2378,11 @@ const dispatcher = {
       // manifest answer for this exact path says it is not a deployed file or the
       // response is a server error. Platform asset failures carry a failure kind
       // and keep the default.
-      const listedAsset = pathname === staticCachePathname ? knownStaticAsset : undefined;
+      const listedAsset =
+        pathname === staticCachePathname ? (isFile ?? knownStaticAsset) : undefined;
       const handledByApp =
         !responseFailureKind &&
-        workerAnsweredPath(routing, listedAsset) &&
+        ((routing.filesFirst && appFirst) || workerAnsweredPath(routing, listedAsset)) &&
         (listedAsset === false || response.status >= 500);
       const dynamicType = classifyDynamicRequestType(pathname, routing.ssr, handledByApp);
       if (dynamicType) {
@@ -2130,37 +2412,16 @@ const dispatcher = {
         );
         // Config TTL is the gatekeeper — worker x-revalidate can reduce but not enable ISR
         const isrTtl = configTtl > 0 ? resolveRevalidateTtl(response, configTtl) : 0;
-        // Only a full 200 is cacheable — `.ok` (200–299) would let a 206 poison the entry.
-        // `pathname` is the POST-fallback pathname, so the SSR path check below
-        // already skips a fallback that rewrote to `/api` — the same `/api` exclusion
-        // the miss-write and background-revalidation sites spell out with
-        // `!isApiPath(effective…)`. (This SSR-path gate is stricter than those two:
-        // it also skips extension targets, but requests reaching this branch are not
-        // the ssr+revalidate ISR-ladder path where SPA `/index.html` fallbacks cache.)
-        // A path with a file extension never enters the ISR cache here, even when
-        // metering labels it `ssr` because the app's own route answered.
-        //
-        // Fallback positive-ID gate — the same one the miss-write and background sites
-        // enforce: when a FALLBACK rewrote this request, the render may enter the shared
-        // cache under the fallback TARGET key ONLY when that target is a positively
-        // identified declared literal ISR page rendering HTML (`isFallbackTargetCacheable`).
-        // A non-fallback SSR render is unaffected. This makes all three ISR write sites
-        // apply identical fallback policy: a rewrite to an undeclared dynamic target
-        // (e.g. `/api/* → /graphql`) is served LIVE but never shared-cached, even when it
-        // omits a Cache-Control opt-out. (Without this, such a write is unreadable —
-        // keyed `<target>#rw=hash(<original non-ISR-eligible path>)`, which no later
-        // request recomputes — but it is still a wasted KV write and a defense-in-depth
-        // gap, so the gate is correct as both consistency and hardening.)
-        if (
-          isrTtl > 0 &&
-          isSharedCacheableResponse(response) &&
-          routing.ssr &&
-          !isApiPath(pathname) &&
-          !hasExtension(pathname) &&
-          (routing.type !== 'framework' || isHtmlResponse(response)) &&
-          (!writebackFallbackApplied ||
-            isFallbackTargetCacheable(routing.pages, pathname, response, routing.pathRevalidate))
-        ) {
+        const page =
+          routing.ssr && !hasExtension(pathname)
+            ? pageToStore(response, {
+                app: routing,
+                ttl: isrTtl,
+                path: pathname,
+                fallbackFrom: writebackFallbackApplied ? askedPathname : undefined,
+              })
+            : null;
+        if (page) {
           const isrDeploymentId = routing.version ?? 'legacy';
           ctx.waitUntil(
             writeIsrCache(
@@ -2169,7 +2430,7 @@ const dispatcher = {
               isrDeploymentId,
               url.hostname,
               pathname,
-              response,
+              page,
               isrTtl,
               originalUrlVariant,
             ),
@@ -2181,13 +2442,23 @@ const dispatcher = {
             originalUrlVariant,
           );
           ctx.waitUntil(
-            populateJsonEdgeCache(applicationEdgeCache, jsonCacheKey, response, isrTtl, 'HIT'),
+            populateJsonEdgeCache(applicationEdgeCache, jsonCacheKey, page, isrTtl, 'HIT'),
           );
+        }
+        if (page !== response) {
+          void page?.body?.cancel();
         }
       }
 
       // `meter()` strips `x-void-page-data` with every other asserted response header.
-      const answer = applyHeaderRules(response, pathname, routing.headerRules);
+      const answer = applyAnswerHeaders(
+        response,
+        isNamedFile && routing.filesFirst
+          ? namedFileUrl(pathname, routing.assetConfig?.html_handling)
+          : pathname,
+        routing,
+        { isAppFirst: appFirst },
+      );
       return responseFailureKind || timedOut
         ? meter(answer, responseFailureKind)
         : meterAppAnswer(answer);
@@ -2201,10 +2472,11 @@ const dispatcher = {
         const dynamicType = classifyDynamicRequestType(
           pathname,
           routing.ssr,
-          workerAnsweredPath(
-            routing,
-            pathname === staticCachePathname ? knownStaticAsset : undefined,
-          ),
+          (routing.filesFirst && appFirst) ||
+            workerAnsweredPath(
+              routing,
+              pathname === staticCachePathname ? (isFile ?? knownStaticAsset) : undefined,
+            ),
         );
         if (dynamicType) {
           requestType = dynamicType;
@@ -2739,51 +3011,25 @@ async function revalidateInBackground(
     // rewrite (page 404 → 200 from `/api/*`) must not overwrite the page's ISR
     // entry with a dynamic API body — same guard as the miss-write.
     const effectiveBgPathname = fallbackResult.applied ? fallbackResult.pathname : pathname;
-    // Only a full 200 may refresh the shared cache — a background re-render that
-    // returns 206/etc. (`.ok` is 200–299) must not overwrite the good entry.
-    // A re-render that falls back to `/api/*` must not overwrite the page's entry
-    // with a dynamic API body. And — the shared-cache-safety gate mirrored from the
-    // miss-write — when a FALLBACK was APPLIED the re-render may refresh the ORIGINAL
-    // page key ONLY when its TARGET is the winning EXACT declared literal ISR page
-    // and the render is HTML; any other target (a dotted shell, an undeclared
-    // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
-    if (
-      ttl > 0 &&
-      isSharedCacheableResponse(response) &&
-      (routing.type !== 'framework' || isHtmlResponse(response)) &&
-      !isApiPath(effectiveBgPathname) &&
-      (!fallbackResult.applied ||
-        isFallbackTargetCacheable(
-          routing.pages,
-          effectiveBgPathname,
-          response,
-          routing.pathRevalidate,
-        ))
-    ) {
+    const page = pageToStore(response, {
+      app: routing,
+      ttl,
+      path: effectiveBgPathname,
+      fallbackFrom: fallbackResult.applied ? pathname : undefined,
+    });
+    if (page) {
       await writeIsrCache(
         env,
         routing.projectId,
         routing.version ?? 'legacy',
         host,
         pathname,
-        response,
+        page,
         ttl,
         originalUrl,
       );
-      const headers = new Headers(response.headers);
-      headers.set('x-isr-cache', 'HIT');
-      headers.set('Cache-Control', `public, s-maxage=${ttl}, max-age=0, must-revalidate`);
-      markSharedCachePolicy(headers);
-      headers.delete('set-cookie');
-      headers.delete('x-void-page-data');
-      await cache.put(
-        cacheKey,
-        new Response(response.clone().body, {
-          status: response.status,
-          headers,
-        }),
-      );
-      await populateJsonEdgeCache(cache, jsonCacheKey, response, ttl, 'HIT');
+      await cache.put(cacheKey, sharedPageCopy(page, ttl));
+      await populateJsonEdgeCache(cache, jsonCacheKey, page, ttl, 'HIT');
       return true;
     } else if (
       !isApiPath(effectiveBgPathname) &&
@@ -2791,7 +3037,7 @@ async function revalidateInBackground(
       (isPageRedirect(response) ||
         (response.status === 200 &&
           (ttl === 0 ||
-            hasSharedCacheOptOut(response) ||
+            optsOutOfStore(response) ||
             // The page now sends a CSP nonce, so it renders live from here on.
             usesCspNonce(response.headers) ||
             (routing.type === 'framework' && !isHtmlResponse(response)))))
@@ -2851,7 +3097,7 @@ async function revalidateInBackground(
 // catch-all (`/:path{.+}`, `*`) that merely happens to match a static asset like
 // `/robots.txt` does NOT make it page-ISR content. This is the read-gate
 // predicate; it deliberately does NOT gate the fallback WRITE sites, which key
-// off the fallback TARGET (see `isFallbackTargetCacheable`).
+// off the fallback TARGET (see `pageToStore`).
 function isIsrEligiblePath(
   pathname: string,
   pages: ReadonlyArray<{ pattern: string; revalidate?: number }> | undefined,
@@ -2865,23 +3111,6 @@ function isIsrEligiblePath(
     return true;
   }
   return isDottedPathIsrEligible(pages, revalidate, pathRevalidate, pathname);
-}
-
-// A fallback render may enter the shared ORIGINAL page key ONLY when the target is
-// the WINNING EXACT declared literal ISR page AND the render is HTML. There is no
-// safe path-shape signal for a "static shell": a dotted `text/html` target
-// (`/account.html`) is indistinguishable here from a dynamic per-user endpoint, so
-// path shape is NOT trusted. A static SPA shell reached via fallback is still
-// SERVED live; it is simply no longer opportunistically ISR-cached under a page key
-// (its cache home is the static-asset path). Full metadata-verified shell caching
-// would need an async asset-manifest lookup this write path does not have.
-function isFallbackTargetCacheable(
-  pages: ReadonlyArray<{ pattern: string; revalidate?: number }> | undefined,
-  targetPathname: string,
-  response: Response,
-  pathRevalidate: Record<string, number> | undefined,
-): boolean {
-  return isHtmlResponse(response) && matchesLiteralPage(pages, targetPathname, pathRevalidate);
 }
 
 /** Match Cloudflare's glob-only rules, with asset exclusions taking precedence. */
@@ -2927,6 +3156,7 @@ function isStaticCacheRequestEligible(
 ): boolean {
   return Boolean(
     isSharedStaticCacheRequestEligible(request) &&
+    !routing.filesFirst &&
     routing.version &&
     !isApiPath(pathname) &&
     (hasExtension(pathname) || !routing.ssr),
@@ -2965,7 +3195,7 @@ async function isKnownStaticAssetPath(
       env,
       routing.assetManifestId,
       routing.projectId,
-      Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS),
+      new StaticAssetBudget(Math.min(timeoutMs, STATIC_ASSET_HEDGE_DELAY_MS)),
     );
     if (!assetIndex) {
       return undefined;

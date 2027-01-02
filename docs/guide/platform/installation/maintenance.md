@@ -331,6 +331,8 @@ To go back to an older version, use `void platform rollback`. The check doesn't 
 
 CLI versions up to 1.21.1 don't have this check, and install their own version without a warning. Update the CLI on every computer and CI job that manages the platform.
 
+An upgrade doesn't change how [files and pages are resolved](/guide/edge/static-assets) in apps that are already deployed. The new order applies to an app after its next deploy with the new CLI.
+
 After an upgrade from a release before 1.21, Sandbox calls reject with `SandboxUnavailableError` until each app that uses Sandboxes is deployed again.
 
 If the API or email gateway still reports the previous version during rollout, Void retries that check every two seconds for up to a minute. Leave the command running while Cloudflare rolls out the new version.
@@ -432,6 +434,12 @@ Likewise, once a plan sets a [project](../administration/plans.md#project-limit)
 Releases from before per-project Sandbox controllers authorize a Sandbox controller only while the deployment that created it is live. After rolling back to one, an app whose recent deployments share their project's controller gets `SandboxUnavailableError` until it is deployed again. Its hourly cleanup also deletes that shared controller, which stops the project's running Sandboxes and forgets which snapshot each `snapshotOnIdle` Sandbox resumes from. Those snapshots still count toward the project's snapshot limits until they expire, 30 days later, or are deleted. After you upgrade again, the next deploy of each such app creates its controller again.
 
 Earlier releases also start [WebSocket rooms](/guide/websockets#room-storage) empty on every deploy. After rolling back to one, an app keeps its rooms' data until it is deployed again. That deploy starts the rooms empty and leaves the data aside. After you upgrade again, the next deploy returns to it.
+
+Earlier releases send [cached pages](/guide/edge/revalidation#middleware-and-cached-pages) without running the app's middleware, access checks included. They also ignore `Cache-Control` rules for files, and the `routing.fallbacks` of an SPA without middleware. Before you roll back to one, set `revalidate` to `0` for pages and routes with an access check, and deploy. Do the same for a cached page or route with a parameter if a file in `public/` at one of its URLs needs a check, such as `public/account/report.html` beside `pages/account/[id].tsx`. The earlier release caches that file like the page.
+
+Earlier releases also let browsers keep every file in an app's assets directory for a year, except HTML. This includes files without a hash in their name, such as `public/assets/config.json`, and URLs that are rewritten to such a file. A browser that loads one during the rollback can keep that copy for a year, even after you upgrade again. Before you roll back, move files that can change out of the assets directory, and deploy.
+
+After you upgrade again, deploy every app that was deployed while the earlier release was running. Cached pages from that time are rendered again.
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 
