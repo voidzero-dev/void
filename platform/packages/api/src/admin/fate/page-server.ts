@@ -194,6 +194,7 @@ const authEditDataView = dataView<AuthEditRecord>('AdminAuthEdit')({
 const emailSettingsDataView = dataView<EmailSettingsRecord>('AdminEmailSettings')({
   id: true,
   policy: true,
+  projectPolicies: true,
   management: true,
   senderDomain: true,
 });
@@ -206,6 +207,7 @@ const emailProjectDataView = dataView<EmailProjectRecord>('AdminEmailProject')({
   received: true,
   monthlyLimit: true,
   burstLimit: true,
+  recipientPolicy: true,
   isSuspended: true,
   domains: true,
   destinations: true,

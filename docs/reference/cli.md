@@ -1696,7 +1696,7 @@ void platform custom-domains approve <project-id> <hostname> [options]
 
 #### `void platform email policy` {#void-platform-email-policy}
 
-Show the recipient policy for the shared sender.
+Show the recipient policy for the shared sender, and projects with their own.
 
 ```
 void platform email policy [--connection <slug-or-url>] [--json]
@@ -1709,7 +1709,7 @@ void platform email policy [--connection <slug-or-url>] [--json]
 
 #### `void platform email policy-set` {#void-platform-email-policy-set}
 
-Set the recipient policy: verified, domains, or any.
+Set the recipient policy, for the platform or one project: verified, domains, or any.
 
 ```
 void platform email policy-set <mode> [options]
@@ -1723,6 +1723,24 @@ void platform email policy-set <mode> [options]
 | `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
 | `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
 | `--domains <value>`          | Comma-separated recipient domains for mode=domains                                  |
+| `--project <id\|slug>`       | Set this project's own policy instead of the platform's                             |
+
+#### `void platform email policy-clear` {#void-platform-email-policy-clear}
+
+Remove a project's own recipient policy, so the platform's applies again.
+
+```
+void platform email policy-clear [options]
+```
+
+| Option                       | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `--connection <slug-or-url>` | Choose a registered connection; otherwise use VOID_API_URL or the active connection |
+| `--json`                     | Write structured JSON to stdout (JSON Lines while following logs)                   |
+| `--plan`                     | Validate and preview without changing anything                                      |
+| `--yes`                      | Apply after preview without prompting; required in unattended scripts               |
+| `--timeout <seconds>`        | Mutation deadline (default 300 seconds; maximum 3600 seconds)                       |
+| `--project <id\|slug>`       | Project ID or slug (required)                                                       |
 
 #### `void platform email settings` {#void-platform-email-settings}
 

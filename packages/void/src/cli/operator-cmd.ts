@@ -851,6 +851,10 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
       ...(args.group === 'project' && args.action === 'normalize'
         ? { expected: preview.changes }
         : {}),
+      // The policies that the preview showed, for a change to one project.
+      ...(args.group === 'email' && args.path.startsWith('/email/projects/') && preview.expected
+        ? { expected: preview.expected }
+        : {}),
       ...recoveryFence,
     };
     const zeroTrustOperation =
@@ -889,6 +893,28 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
           ...humanLines({ pagination: result.pagination }),
           'Deployments:',
           ...eventLines(result.deployments, '  '),
+        ].join('\n'),
+      );
+    } else if (
+      args.group === 'email' &&
+      args.action === 'policy' &&
+      !args.json &&
+      Array.isArray(result.projects)
+    ) {
+      // A table leaves out each policy's domains.
+      const projects = result.projects as Array<{
+        slug: string;
+        mode: string;
+        domains: Array<string>;
+      }>;
+      console.log(
+        [
+          ...humanLines({ policy: result.policy }),
+          'Projects with their own policy:',
+          ...projects.map(
+            ({ slug, mode, domains }) =>
+              `  ${printable(slug)}: ${printable(mode)}${domains.length > 0 ? ` (${printable(domains.join(', '))})` : ''}`,
+          ),
         ].join('\n'),
       );
     } else if (args.group === 'project' && args.action === 'show' && !args.json) {

@@ -11,7 +11,8 @@ Decide who mail from the shared sender may reach, who registers email domains, a
 
 ```sh
 void platform email policy
-void platform email policy-set <verified|domains|any> [--domains <domain[,domain...]>]
+void platform email policy-set <verified|domains|any> [--domains <domain[,domain...]>] [--project <id|slug>]
+void platform email policy-clear --project <id|slug>
 void platform email settings
 void platform email settings-set --domains <self-serve|admin>
 void platform email limit <project-id|slug> [--monthly <n>] [--burst <n>]
@@ -24,6 +25,8 @@ void platform email shared-recipient-resolve <recipient-id> --ended --outcome <a
 ```
 
 `policy` decides which recipients a project's `<slug>+tag@<mail domain>` sender reaches: `verified` (the default) means only that project's verified destinations; `domains` adds every address on the listed domains; `any` lifts the check. Neither widens delivery to addresses on the platform's own mail domain: those stay verified-destination-only, so no project reaches another project's inbox without its consent. Cloudflare still refuses a destination it has not verified until the platform mail domain is onboarded for Email Sending, so under `domains` or `any` such refusals arrive as per-recipient `UNVERIFIED_DESTINATION` results. Custom-domain sends are not affected.
+
+With `--project`, `policy-set` gives one project its own policy, which replaces the platform's for that project. `policy-clear` removes it, so the platform's policy applies again. On a project without its own policy, `policy-clear` says so and succeeds. The preview shows the policy before and after. If the project's or the platform's policy changes between the preview and your confirmation, the command fails with `conflict` and changes nothing. `policy` also lists the projects that have their own policy, in `projects` with `--json`. The field is left out when there are none. See [One project](../../guide/platform/administration/email.md#project-recipient-policy).
 
 `settings-set --domains admin` tells `void email domain add` to print the administrator's command instead of starting token setup. `limit` overrides the project's monthly and rolling 60-second caps (defaults 200 and 10); a project page in the admin UI shows and clears them.
 

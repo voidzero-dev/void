@@ -21,6 +21,7 @@ import {
   pruneEmailActionHistory,
   resolveEmailUnresolvedAttempt,
   setProjectEmailLimits,
+  setProjectEmailRecipientPolicy,
   setProjectEmailSuspended,
   transitionEmailRecipients,
 } from '../../src/email/admission.ts';
@@ -29,7 +30,8 @@ import {
   emailDomainRoutes,
   emailZoneConnections,
 } from '../../src/email/connection-schema.ts';
-import { setEmailRecipientPolicy } from '../../src/email/settings.ts';
+import type { EmailRecipientPolicy } from '../../src/email/settings.ts';
+import { readProjectEmailPolicyState, setEmailRecipientPolicy } from '../../src/email/settings.ts';
 import app from '../../src/index.ts';
 import { emailDestinations, projects, users } from '../../src/schema.ts';
 import {
@@ -142,6 +144,25 @@ function input(projectId: string, key: string, recipients = ['one@example.com'])
     transport: 'binding' as const,
     sharedSenderDomain: 'mail.example.com',
   };
+}
+
+async function setProjectPolicy(projectId: string, policy: EmailRecipientPolicy | null) {
+  const { expected } = await readProjectEmailPolicyState(env.db, projectId);
+  await setProjectEmailRecipientPolicy(env.db, projectId, policy, expected);
+}
+
+/** The recipients that a direct send from the shared sender reaches. */
+async function reached(projectId: string, key: string, recipients: Array<string>) {
+  const action = await admitEmailAction(env.db, input(projectId, key, recipients));
+  const addresses: Array<string> = [];
+  for (const { recipient, state, errorCode } of action.recipients) {
+    if (state === 'reserved') {
+      addresses.push(recipient);
+    } else {
+      expect(errorCode).toBe('UNVERIFIED_DESTINATION');
+    }
+  }
+  return addresses.sort();
 }
 
 function receiptRoute(projectSlug = 'acme') {
@@ -463,6 +484,48 @@ describe('authoritative email admission', () => {
       transport: 'send_raw',
     });
     expect(action.recipients).toMatchObject([{ state: 'reserved' }]);
+
+    // Neither policy limits a custom domain that is ready to send. A domain that Cloudflare limits
+    // to verified addresses needs verification under every policy.
+    const fromCustomDomain = async (key: string, recipient: string) => {
+      const { recipients } = await admitEmailAction(env.db, {
+        ...input(project.id, key, [recipient]),
+        from: 'support@brand.example.com',
+        transport: 'send_raw',
+      });
+      return recipients[0].errorCode ?? recipients[0].state;
+    };
+    await setEmailRecipientPolicy(env.db, env.ROUTING, { mode: 'verified', domains: [] });
+    await setProjectPolicy(project.id, { mode: 'verified', domains: [] });
+    expect(await fromCustomDomain('custom-ready', 'new@elsewhere.example')).toBe('reserved');
+    expect(await fromCustomDomain('custom-shared', 'other@mail.example.com')).toBe(
+      'UNVERIFIED_DESTINATION',
+    );
+    // Cloudflare delivers a reply to mail for the shared address only to a verified recipient.
+    await recordEmailReceipt(env.db, {
+      receiptId: 'shared-receipt',
+      projectId: project.id,
+      status: 'handler_completed',
+      route: receiptRoute(),
+    });
+    const reply = await admitEmailAction(env.db, {
+      ...input(project.id, 'custom-reply', ['new@elsewhere.example']),
+      from: 'support@brand.example.com',
+      kind: 'reply',
+      transport: 'native_reply',
+      receiptId: 'shared-receipt',
+    });
+    expect(reply.recipients).toMatchObject([{ errorCode: 'UNVERIFIED_DESTINATION' }]);
+    await env.db
+      .update(emailDomainRoutes)
+      .set({ outbound_status: 'verified_only' })
+      .where(eq(emailDomainRoutes.id, 'outbound-route'));
+    await setProjectPolicy(project.id, { mode: 'any', domains: [] });
+    expect(await fromCustomDomain('custom-limited', 'new@elsewhere.example')).toBe(
+      'UNVERIFIED_DESTINATION',
+    );
+    expect(await fromCustomDomain('custom-verified', 'one@example.com')).toBe('reserved');
+
     await expect(
       recordEmailReceipt(env.db, {
         receiptId: 'outbound-only-receipt',
@@ -478,7 +541,7 @@ describe('authoritative email admission', () => {
         },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_STATE' });
-    expect(await env.db.select().from(emailReceipts)).toHaveLength(0);
+    expect(await env.db.select().from(emailReceipts)).toMatchObject([{ id: 'shared-receipt' }]);
   });
 
   it('does not start a reserved custom send after the stored token expires', async () => {
@@ -606,6 +669,175 @@ describe('authoritative email admission', () => {
     );
     expect((await getProjectEmailUsage(env.db, project.id)).attempts).toBe(1);
   });
+
+  const VERIFIED: EmailRecipientPolicy = { mode: 'verified', domains: [] };
+  const ANY: EmailRecipientPolicy = { mode: 'any', domains: [] };
+  const domainsPolicy = (...domains: Array<string>): EmailRecipientPolicy => ({
+    mode: 'domains',
+    domains,
+  });
+  const verified = 'one@example.com';
+  const partner = 'a@partner.example';
+  const elsewhere = 'b@elsewhere.example';
+
+  it.each([
+    ['any over verified', VERIFIED, ANY, [partner, elsewhere, verified]],
+    ['any over domains', domainsPolicy('partner.example'), ANY, [partner, elsewhere, verified]],
+    ['domains over verified', VERIFIED, domainsPolicy('partner.example'), [partner, verified]],
+    ['domains over any', ANY, domainsPolicy('partner.example'), [partner, verified]],
+    [
+      'other domains over domains',
+      domainsPolicy('partner.example'),
+      domainsPolicy('elsewhere.example'),
+      [elsewhere, verified],
+    ],
+    ['verified over any', ANY, VERIFIED, [verified]],
+    ['verified over domains', domainsPolicy('partner.example'), VERIFIED, [verified]],
+  ])(
+    "applies a project's own policy, %s, and no other project's",
+    async (_label, platform, own, expected) => {
+      const project = await fixture();
+      const other = await createTestProject(
+        env.db,
+        (await createTestUser(env.db, 'other-owner')).id,
+        'other',
+      );
+      const recipients = [verified, partner, elsewhere];
+      await setEmailRecipientPolicy(env.db, env.ROUTING, platform);
+      const before = await reached(project.id, 'before', recipients);
+
+      await setProjectPolicy(project.id, own);
+      expect(await reached(project.id, 'own', recipients)).toEqual([...expected].sort());
+
+      // The other project follows the platform's policy. It has no verified destination.
+      const fromOther = await admitEmailAction(env.db, {
+        ...input(other.id, 'other', recipients),
+        from: 'other@mail.example.com',
+      });
+      const otherReached = fromOther.recipients
+        .filter(({ state }) => state === 'reserved')
+        .map(({ recipient }) => recipient);
+      expect(otherReached.sort()).toEqual(
+        platform.mode === 'any' ? before : before.filter((address) => address !== verified),
+      );
+
+      await setProjectPolicy(project.id, null);
+      expect(await reached(project.id, 'cleared', recipients)).toEqual(before);
+    },
+  );
+
+  it("keeps a project's own policy when the platform's changes", async () => {
+    const project = await fixture();
+    await setProjectPolicy(project.id, domainsPolicy('partner.example'));
+    for (const policy of [ANY, VERIFIED, domainsPolicy('elsewhere.example')]) {
+      await setEmailRecipientPolicy(env.db, env.ROUTING, policy);
+      expect(
+        await reached(project.id, JSON.stringify(policy), [verified, partner, elsewhere]),
+      ).toEqual([partner, verified]);
+    }
+  });
+
+  it("still requires verification for shared domains and native forwarding under a project's `any`", async () => {
+    const project = await fixture();
+    await setProjectPolicy(project.id, ANY);
+    expect(
+      await reached(project.id, 'shared-destinations', [
+        elsewhere,
+        'other@mail.example.com',
+        'other@shared-alias.example.com',
+      ]),
+    ).toEqual([elsewhere]);
+
+    const receiptId = 'e'.repeat(64);
+    await recordEmailReceipt(env.db, {
+      receiptId,
+      projectId: project.id,
+      status: 'handler_completed',
+      route: receiptRoute(),
+    });
+    const forward = await admitEmailAction(env.db, {
+      ...input(project.id, 'forward', [elsewhere]),
+      kind: 'forward',
+      transport: 'native_forward',
+      receiptId,
+    });
+    expect(forward.recipients).toMatchObject([
+      { state: 'rejected', errorCode: 'UNVERIFIED_DESTINATION' },
+    ]);
+  });
+
+  it.each([
+    ['monthly', { monthly: 1 }],
+    ['per-minute', { burst: 1 }],
+  ])("applies the %s limit under a project's `any`", async (_label, limits) => {
+    const project = await fixture();
+    await setProjectEmailLimits(env.db, project.id, limits);
+    await setProjectPolicy(project.id, ANY);
+    const action = await admitEmailAction(env.db, input(project.id, 'burst', [partner, elsewhere]));
+    // The recipients come back in no fixed order.
+    expect(action.recipients).toHaveLength(2);
+    expect(action.recipients).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: 'reserved' }),
+        expect.objectContaining({ state: 'rejected', errorCode: 'QUOTA_EXCEEDED' }),
+      ]),
+    );
+  });
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each([
+    ['allowed', VERIFIED, ANY, 'reserved'],
+    ['rejected', ANY, VERIFIED, 'rejected'],
+  ] as const)(
+    'admits a send that waits for a policy change by the new policy: %s',
+    async (_label, before, after, state) => {
+      const project = await fixture();
+      await setProjectPolicy(project.id, before);
+      const { expected } = await readProjectEmailPolicyState(env.db, project.id);
+      let policyWritten!: () => void;
+      const written = new Promise<void>((resolve) => {
+        policyWritten = resolve;
+      });
+      let commitPolicy!: () => void;
+      const mayCommit = new Promise<void>((resolve) => {
+        commitPolicy = resolve;
+      });
+      const changing = env.db.transaction(async (tx) => {
+        await setProjectEmailRecipientPolicy(tx, project.id, after, expected);
+        policyWritten();
+        await mayCommit;
+      });
+      await written;
+      const send = admitEmailAction(env.db, input(project.id, 'racing-send', [elsewhere]));
+      // It can fail before the assertion below listens; that is not an unhandled rejection.
+      send.catch(() => {});
+      try {
+        await waitForPostgresLockWaiter();
+        commitPolicy();
+        await changing;
+        expect((await send).recipients).toMatchObject([{ state }]);
+      } finally {
+        commitPolicy();
+        await Promise.allSettled([changing, send]);
+      }
+    },
+    15_000,
+  );
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'accepts one of two policy changes made from the same preview',
+    async () => {
+      const project = await fixture();
+      const { expected } = await readProjectEmailPolicyState(env.db, project.id);
+      const results = await Promise.allSettled([
+        setProjectEmailRecipientPolicy(env.db, project.id, ANY, expected),
+        setProjectEmailRecipientPolicy(env.db, project.id, domainsPolicy('a.example'), expected),
+      ]);
+      expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(results.find((result) => result.status === 'rejected')?.reason).toMatchObject({
+        code: 'CONFLICT',
+      });
+    },
+  );
 
   it('admits a multi-tag shared forward only for the project named by the first segment', async () => {
     const project = await fixture();

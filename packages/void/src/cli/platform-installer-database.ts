@@ -27,6 +27,8 @@ import type {
 } from './platform-installer-types.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
+import { readLoosenedEmailPoliciesConnection } from './platform-rollback-email-policy.ts';
+import type { LoosenedEmailPolicies } from './platform-rollback-email-policy.ts';
 import type { PendingProjectCleanup } from './platform-teardown.ts';
 import {
   fencePlatformProjectZeroTrustConnection,
@@ -437,6 +439,20 @@ export function readPendingProjectCleanup(
   );
 }
 
+/** Read the projects that a version without project email policies lets email more people, for a plan. */
+export function readLoosenedEmailPolicies(
+  databaseUrl: string,
+  installationId: string,
+  ownershipNonce: string,
+): Promise<LoosenedEmailPolicies | null> {
+  return readClaimedPlatformDatabase(
+    databaseUrl,
+    installationId,
+    ownershipNonce,
+    readLoosenedEmailPoliciesConnection,
+  );
+}
+
 /** Read the first administrator setup row and whether any user exists. */
 export async function readPlatformAdministratorSetupConnection(
   client: QueryConnection,
@@ -818,6 +834,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
   release.readProjectZeroTrust = () => readPlatformProjectZeroTrustStateConnection(client);
   release.readProjects = () => readPlatformProjectSlugsConnection(client);
   release.readPendingCleanup = () => readPendingProjectCleanupConnection(client);
+  release.readLoosenedEmailPolicies = () => readLoosenedEmailPoliciesConnection(client);
   release.readConnectionSlots = () => readPlatformDatabaseConnectionSlotsConnection(client);
   release.publishAiLogging = (kv, onProgress) =>
     projectPlatformAiLoggingConnection(client, kv, { onProgress });

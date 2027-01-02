@@ -74,6 +74,7 @@ import {
   loadPlatformRuntime,
   PLAN_DATABASE_TIMEOUTS,
   PlatformDatabaseUnreachableError,
+  readLoosenedEmailPolicies,
   readPendingProjectCleanup,
   readPlatformDatabaseLifecycleManifest,
   readPlatformProjectSlugs,
@@ -113,6 +114,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
+import { loosenedEmailPoliciesWarning } from './platform-rollback-email-policy.ts';
 import {
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
@@ -455,6 +457,15 @@ export async function runInstalledPlatformCommand(
         log.warn(
           "Removed custom domains can still have Workers routes in your zone. The older version doesn't delete them. The next upgrade does, and so does `void platform uninstall --purge-resources`.",
         );
+      }
+    }
+    // `upgrade` and `repair` can install an older version too, with `--runtime`.
+    if (runtime && runtime.manifest.projectEmailPolicy !== 1 && assertRollbackSafe) {
+      const loosened = databaseLock
+        ? await databaseLock.readLoosenedEmailPolicies?.()
+        : await readLoosenedEmailPolicies(databaseUrl, manifest.id, manifest.ownershipNonce);
+      if (loosened) {
+        log.warn(loosenedEmailPoliciesWarning(loosened, manifest.desiredState === 'disabled'));
       }
     }
     if (args.subcommand === 'disable') {

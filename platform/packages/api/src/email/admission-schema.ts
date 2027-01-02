@@ -4,12 +4,14 @@ import {
   check,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
   unique,
 } from 'drizzle-orm/pg-core';
 import { projects } from '../schema.ts';
+import type { EmailRecipientPolicy } from './settings.ts';
 
 export const emailProjectControls = pgTable('email_project_controls', {
   project_id: text('project_id')
@@ -18,6 +20,8 @@ export const emailProjectControls = pgTable('email_project_controls', {
   monthly_limit: integer('monthly_limit').notNull().default(200),
   burst_limit: integer('burst_limit').notNull().default(10),
   suspended_at: timestamp('suspended_at', { mode: 'string', withTimezone: true }),
+  /** Replaces the platform's recipient policy for this project. Null follows the platform's. */
+  recipient_policy: jsonb('recipient_policy').$type<EmailRecipientPolicy>(),
   version: integer('version').notNull().default(1),
 });
 

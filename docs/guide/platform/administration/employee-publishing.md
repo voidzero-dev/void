@@ -140,6 +140,8 @@ void platform email policy
 void platform email policy-set verified
 ```
 
+If one app has to email other people, [give that project its own policy](./email.md#project-recipient-policy) instead of changing the platform's.
+
 An app sends from its own `<name>@<mail domain>` address, but it can choose any display name. Tell employees to check the address, not the name, before trusting a message.
 
 ## Use a Domain Only for Void Apps {#domain}

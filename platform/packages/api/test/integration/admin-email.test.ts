@@ -19,6 +19,7 @@ import {
   setProjectEmailSuspended,
 } from '../../src/email/admission.ts';
 import { emailDomainRoutes, emailZoneConnections } from '../../src/email/connection-schema.ts';
+import { setEmailRecipientPolicy } from '../../src/email/settings.ts';
 import { generateId } from '../../src/id.ts';
 import { app } from '../../src/index.ts';
 import { emailDestinationCleanups, emailDestinations, operatorEvents } from '../../src/schema.ts';
@@ -491,6 +492,107 @@ describe('POST /admin/email/:projectId/limit', () => {
         },
       ]),
     );
+  });
+});
+
+describe('POST /admin/email/:projectId/policy', () => {
+  async function ownPolicy(projectId: string) {
+    const [controls] = await env.db
+      .select()
+      .from(emailProjectControls)
+      .where(eq(emailProjectControls.project_id, projectId));
+    return controls?.recipient_policy ?? null;
+  }
+
+  /** Submit the form as the page renders it, with its hidden field. */
+  async function submit(projectId: string, adminJwt: string, fields: Record<string, string>) {
+    const html = await (await get(`/admin/email/${projectId}`, adminJwt)).text();
+    const expected = /name="expected" value="([0-9a-f]{64})"/.exec(html)?.[1];
+    expect(expected).toBeDefined();
+    return post(`/admin/email/${projectId}/policy`, adminJwt, { ...fields, expected: expected! });
+  }
+
+  test("sets the project's policy, shows it on both pages, and goes back to the platform's", async () => {
+    const { adminJwt, projectId, slug } = await seedAdminAndProject();
+    const projectPage = async () =>
+      visibleMarkup(await (await get(`/admin/email/${projectId}`, adminJwt)).text());
+    const emailPage = async () => visibleMarkup(await (await get('/admin/email', adminJwt)).text());
+    expect(await projectPage()).toMatch(
+      /Recipient policy<\/th><td[^>]*>Verified recipients only <span[^>]*>\(default\)/,
+    );
+    expect(await emailPage()).not.toContain('Projects with their own policy');
+
+    const set = await submit(projectId, adminJwt, {
+      mode: 'domains',
+      domains: 'partner.example\ncorp.example',
+    });
+    expect(set.status).toBe(302);
+    expect(await ownPolicy(projectId)).toEqual({
+      mode: 'domains',
+      domains: ['corp.example', 'partner.example'],
+    });
+    expect(await projectPage()).toMatch(
+      /Recipient policy<\/th><td[^>]*>Verified recipients and allowed domains <span[^>]*>\(override\)/,
+    );
+    const listed = await emailPage();
+    expect(listed).toContain('Projects with their own policy');
+    expect(listed).toMatch(new RegExp(`href="/admin/email/${projectId}"[^>]*>${slug}<`));
+
+    // The platform's own domains, so an administrator sees what going back would allow.
+    expect(await projectPage()).not.toContain("The platform's policy allows");
+    await setEmailRecipientPolicy(env.db, env.ROUTING, {
+      mode: 'domains',
+      domains: ['example.com'],
+    });
+    expect((await projectPage()).replaceAll('&#x27;', "'")).toContain(
+      "The platform's policy allows: example.com",
+    );
+
+    // The form still sends the domains that it shows.
+    const cleared = await submit(projectId, adminJwt, {
+      mode: 'platform',
+      domains: 'corp.example',
+    });
+    expect(cleared.status).toBe(302);
+    expect(await ownPolicy(projectId)).toBeNull();
+    const recorded = (await env.db.select().from(operatorEvents)).map(({ action, target }) => ({
+      action,
+      target: JSON.parse(target),
+    }));
+    expect(recorded).toHaveLength(2);
+    expect(recorded).toEqual(
+      expect.arrayContaining([
+        {
+          action: `email/projects/${projectId}/policy`,
+          target: { project: projectId, mode: 'domains', domains: 'partner.example\ncorp.example' },
+        },
+        { action: `email/projects/${projectId}/policy/clear`, target: { project: projectId } },
+      ]),
+    );
+  });
+
+  test('fails when the policy changed after the page loaded', async () => {
+    const { adminJwt, projectId } = await seedAdminAndProject();
+    const html = await (await get(`/admin/email/${projectId}`, adminJwt)).text();
+    const expected = /name="expected" value="([0-9a-f]{64})"/.exec(html)![1];
+    await submit(projectId, adminJwt, { mode: 'verified' });
+    const stale = await post(`/admin/email/${projectId}/policy`, adminJwt, {
+      mode: 'any',
+      expected,
+    });
+    expect(stale.status).toBe(409);
+    expect(await ownPolicy(projectId)).toEqual({ mode: 'verified', domains: [] });
+  });
+
+  test('rejects a normal user, another origin and an unknown mode', async () => {
+    const { adminJwt, projectId } = await seedAdminAndProject();
+    const user = await createTestUser(env.db, 'normal-user');
+    const path = `/admin/email/${projectId}/policy`;
+    const asUser = await post(path, user.adminJwt, { mode: 'any' });
+    expect(asUser.headers.get('Location')).toContain('/admin/login');
+    expect((await post(path, adminJwt, { mode: 'any' }, 'https://other.example')).status).toBe(403);
+    expect((await submit(projectId, adminJwt, { mode: 'open' })).status).toBe(400);
+    expect(await ownPolicy(projectId)).toBeNull();
   });
 });
 

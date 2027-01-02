@@ -10,7 +10,12 @@ import { readProjectPaths } from '../project-paths.ts';
 import { scanEmailHandlersSync } from '../router/email.ts';
 import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
-import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
+import type {
+  EmailDomainResponse,
+  EmailOperationResponse,
+  EmailRecipientPolicyResponse,
+  EmailSharedInbound,
+} from './client.ts';
 import { writeClipboard } from './clipboard.ts';
 import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import {
@@ -169,8 +174,28 @@ function inboundLine(shared: EmailSharedInbound | null | undefined, address: str
   return shared.recipient === address ? shared.status : `${shared.status} (${shared.recipient})`;
 }
 
+/** Who the project's mail from the platform's shared address can reach. */
+function recipientPolicyLine(policy: EmailRecipientPolicyResponse): string {
+  const recipients =
+    policy.mode === 'any'
+      ? 'anyone'
+      : policy.mode === 'domains'
+        ? `verified destinations and any address on ${policy.domains.join(', ')}`
+        : 'verified destinations only';
+  return `Recipient policy: ${recipients} (${policy.source === 'project' ? 'set for this project' : "the platform's policy"})`;
+}
+
 async function emailDestinations(client: PlatformClient, projectId: string): Promise<void> {
-  const rows = await client.listEmailDestinations(projectId);
+  const [rows, policyLine] = await Promise.all([
+    client.listEmailDestinations(projectId),
+    client.getEmailRecipientPolicy(projectId).then(
+      (policy) => policy && recipientPolicyLine(policy),
+      () => 'Recipient policy: could not be read. Run the command again to see it.',
+    ),
+  ]);
+  if (policyLine) {
+    log.info(policyLine);
+  }
   if (rows.length === 0) {
     log.info(
       'No verified destinations. Run `void email allow <address>` to add one — Cloudflare will email the recipient with a verification link.',

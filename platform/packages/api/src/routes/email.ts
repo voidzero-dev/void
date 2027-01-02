@@ -36,7 +36,7 @@ import {
 import { sendPlatformVerificationEmail } from '../email/send-verification.ts';
 import {
   getEmailDomainManagement,
-  getEmailRecipientPolicy,
+  getProjectEmailRecipientPolicy,
   repairEmailRecipientPolicyMirror,
 } from '../email/settings.ts';
 import {
@@ -527,17 +527,28 @@ const app = new Hono<ApiEnv>()
   // operations; these routes apply project capabilities and map responses.
   // -------------------------------------------------------------------------
 
+  // Only reads the database, unlike `email/settings`, which also checks the shared inbound rules at
+  // Cloudflare and saves the result.
+  .get('/:id/email/recipient-policy', projectAccess('read'), async (context) =>
+    context.json(
+      await getProjectEmailRecipientPolicy(
+        context.get('db'),
+        context.get('projectAccess').project.id,
+      ),
+    ),
+  )
+
   // Installation settings the CLI needs before it acts: who manages email
   // domains here (an `admin` platform prints the administrator's command
   // instead of opening a Cloudflare consent) and the shared-sender recipient
-  // policy. Read-only for project members; the operator API and admin UI write them.
+  // policy of this project. Read-only for project members; the operator API and admin UI write them.
   .get('/:id/email/settings', projectAccess('read'), async (context) => {
     const access = context.get('projectAccess');
     const projectId = access.project.id;
     const db = context.get('db');
     const [management, recipientPolicy, sharedInbound] = await Promise.all([
       getEmailDomainManagement(db),
-      getEmailRecipientPolicy(db),
+      getProjectEmailRecipientPolicy(db, projectId),
       // Re-reads the shared recipient rules: a user read on the platform token.
       getSharedEmailRecipientReadiness(
         db,
@@ -552,7 +563,7 @@ const app = new Hono<ApiEnv>()
     await repairEmailRecipientPolicyMirror(db, context.env.ROUTING);
     return context.json({
       domains: { management, projectSlug: access.project.slug },
-      recipientPolicy: { mode: recipientPolicy.mode, domains: [...recipientPolicy.domains] },
+      recipientPolicy,
       emailAlias: access.project.email_alias,
       // Set even when the platform has no shared inbound route: projects can
       // still send from the slug or alias on it.

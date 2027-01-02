@@ -23,7 +23,8 @@ import {
   MAX_EMAIL_LIMIT,
 } from './limits.ts';
 import { projectMailboxNames } from './mailbox.ts';
-import { getEmailRecipientPolicy } from './settings.ts';
+import { readProjectEmailPolicyState, resolveProjectEmailRecipientPolicy } from './settings.ts';
+import type { EmailRecipientPolicy } from './settings.ts';
 
 export type EmailActionState =
   | 'rejected'
@@ -239,6 +240,35 @@ export async function setProjectEmailLimits(
   });
 }
 
+/**
+ * Save a project's own recipient policy, or go back to the platform's when `policy` is null.
+ * `expected` comes from `readProjectEmailPolicyState`. Returns the policy that applied before.
+ */
+export async function setProjectEmailRecipientPolicy(
+  db: Db,
+  projectId: string,
+  policy: EmailRecipientPolicy | null,
+  expected: string,
+) {
+  return withProjectEmailControlLock(db, projectId, async (tx) => {
+    const state = await readProjectEmailPolicyState(tx, projectId);
+    if (state.expected !== expected) {
+      throw new EmailAdmissionError(
+        'CONFLICT',
+        'The recipient policy changed after you saw it. Check the current policy and try again.',
+      );
+    }
+    if (policy !== null || state.applied.source === 'project') {
+      await ensureControls(tx, projectId);
+      await tx
+        .update(emailProjectControls)
+        .set({ recipient_policy: policy, version: sql`${emailProjectControls.version} + 1` })
+        .where(eq(emailProjectControls.project_id, projectId));
+    }
+    return state;
+  });
+}
+
 export async function setProjectEmailSuspended(db: Db, projectId: string, suspended: boolean) {
   return withProjectEmailControlLock(db, projectId, async (tx) => {
     await ensureControls(tx, projectId);
@@ -361,7 +391,7 @@ export async function admitEmailAction(
       .from(users)
       .where(eq(users.id, project.user_id))
       .limit(1);
-    const policy = await getEmailRecipientPolicy(tx);
+    const policy = await resolveProjectEmailRecipientPolicy(tx, controls.recipient_policy);
     const senderDomain = input.from.toLowerCase().split('@')[1];
     const shared = senderDomain === input.sharedSenderDomain.toLowerCase();
     if (shared && !/^[a-z0-9._-]+(?:\+[a-z0-9._=/-]+)*@[a-z0-9.-]+$/i.test(input.from)) {

@@ -10,6 +10,11 @@ import {
 import { EmailProjectView, emailProjectRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminTable } from './AdminTable.tsx';
+import {
+  RecipientPolicyDomains,
+  RecipientPolicyFields,
+  recipientPolicyLabel,
+} from './EmailRecipientPolicy.tsx';
 import { STATUS_COLORS, formatDateTime } from './format.ts';
 import { FormNumberInput, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
@@ -39,12 +44,14 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
     received,
     monthlyLimit,
     burstLimit,
+    recipientPolicy,
     isSuspended,
     domains,
     destinations,
     senderDomain,
     tz,
   } = pageData;
+  const { applied, platform, expected } = recipientPolicy;
   return (
     <Layout platformName={platformName} title={`Email - ${project.slug}`} username={username}>
       <SectionStack>
@@ -104,6 +111,14 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
                 <span style={META}>({burstLimit === undefined ? 'default' : 'override'})</span>
               </td>
             </tr>
+            <tr>
+              <th>Recipient policy</th>
+              <td>
+                {recipientPolicyLabel(applied)}{' '}
+                <span style={META}>({applied.source === 'platform' ? 'default' : 'override'})</span>
+                {applied.domains.length > 0 && <RecipientPolicyDomains domains={applied.domains} />}
+              </td>
+            </tr>
           </tbody>
         </AdminTable>
         <p style={META}>
@@ -141,6 +156,27 @@ export function EmailProjectPage({ path, platformName, username }: AdminPageProp
             Set burst limit
           </Button>{' '}
           <span style={META}>Per-minute cap. Submit blank to drop the override.</span>
+        </SectionStack>
+
+        <SectionStack
+          as="form"
+          method="post"
+          action={`/admin/email/${projectId}/policy`}
+          className="void-admin-email-choice-form"
+        >
+          <h3>Recipient policy</h3>
+          <input type="hidden" name="expected" value={expected} />
+          <RecipientPolicyFields
+            policy={applied}
+            mode={applied.source === 'platform' ? 'platform' : applied.mode}
+            inherited={platform}
+          />
+          <Button type="submit" variant="primary">
+            Save policy
+          </Button>{' '}
+          <span style={META}>
+            Applies to new mail from the shared sender. It does not affect mail from custom domains.
+          </span>
         </SectionStack>
       </SectionStack>
 

@@ -598,6 +598,10 @@
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
 
+=== void platform email policy-clear --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
 === void platform email settings --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}

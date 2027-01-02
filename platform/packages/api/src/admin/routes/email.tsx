@@ -23,12 +23,18 @@ import {
 import {
   getEmailDomainManagement,
   getEmailRecipientPolicy,
+  listProjectEmailRecipientPolicies,
+  readProjectEmailPolicyState,
   repairEmailRecipientPolicyMirror,
 } from '../../email/settings.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError } from '../../operator/common.ts';
-import { setOperatorEmailPolicy, setOperatorEmailSettings } from '../../operator/email-routes.ts';
+import {
+  setOperatorEmailPolicy,
+  setOperatorEmailSettings,
+  setOperatorProjectEmailPolicy,
+} from '../../operator/email-routes.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
 import { runEmailDestinationCleanup } from '../../provisioning/email-destination-cleanup.ts';
 import { requestTimezone } from '../fate/page-data.ts';
@@ -106,12 +112,14 @@ export async function loadEmailSettingsData(context: Context<ApiEnv>) {
   const db = context.get('db');
   // Refresh the best-effort display mirror before showing the authoritative SQL policy.
   await repairEmailRecipientPolicyMirror(db, context.env.ROUTING);
-  const [policy, management] = await Promise.all([
+  const [policy, projectPolicies, management] = await Promise.all([
     getEmailRecipientPolicy(db),
+    listProjectEmailRecipientPolicies(db),
     getEmailDomainManagement(db),
   ]);
   return {
     policy,
+    projectPolicies,
     management,
     senderDomain: context.env.EMAIL_SENDER_DOMAIN,
   };
@@ -156,7 +164,7 @@ export async function loadEmailProjectData(context: Context<ApiEnv>, projectId: 
   }
 
   const month = monthBucket();
-  const [usageRows, controls, destinations, domainRows] = await Promise.all([
+  const [usageRows, controls, recipientPolicy, destinations, domainRows] = await Promise.all([
     context
       .get('db')
       .select({
@@ -173,6 +181,7 @@ export async function loadEmailProjectData(context: Context<ApiEnv>, projectId: 
       .from(emailProjectControls)
       .where(eq(emailProjectControls.project_id, projectId))
       .limit(1),
+    readProjectEmailPolicyState(context.get('db'), projectId),
     getEmailDestinationsByProjectId(context.get('db'), projectId),
     context
       .get('db')
@@ -242,6 +251,7 @@ export async function loadEmailProjectData(context: Context<ApiEnv>, projectId: 
     received,
     monthlyLimit,
     burstLimit,
+    recipientPolicy,
     isSuspended,
     domains,
     destinations,
@@ -321,6 +331,30 @@ app.post('/:projectId/limit', async (context) => {
 // POST /email/:projectId/burst-limit — set (or clear) the per-minute override
 app.post('/:projectId/burst-limit', async (context) => {
   return setLimit(context, context.req.param('projectId'), 'burst', 'burstLimit');
+});
+
+// POST /email/:projectId/policy — the project's own recipient policy, or the platform's
+app.post('/:projectId/policy', async (context) => {
+  const projectId = context.req.param('projectId');
+  const body = await context.req.parseBody();
+  const mode = String(body.mode ?? '');
+  const domains = typeof body.domains === 'string' ? body.domains : '';
+  const clear = mode === 'platform';
+  return executeAuditedMutation(
+    context,
+    clear
+      ? operatorAuditIntent(`email/projects/${projectId}/policy/clear`)
+      : operatorAuditIntent(`email/projects/${projectId}/policy`, { mode, domains }),
+    async () => {
+      await setOperatorProjectEmailPolicy(
+        context,
+        projectId,
+        clear ? null : { mode, domains: domains || undefined },
+        String(body.expected ?? ''),
+      );
+      return { response: context.redirect(`/admin/email/${projectId}`), succeeded: true };
+    },
+  );
 });
 
 // POST /email/:projectId/destinations/:destId/delete — revoke one recipient

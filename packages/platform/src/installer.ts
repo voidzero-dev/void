@@ -72,6 +72,7 @@ export type PlatformRuntimeProtocol =
   | 'deploymentExecution'
   | 'privatePreviews'
   | 'customDomainRoutes'
+  | 'projectEmailPolicy'
   | 'emailProtocolVersion';
 
 export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
@@ -121,6 +122,8 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   privatePreviews: { label: 'private preview protocol' },
   /** The API creates and deletes a Workers route for each custom domain. */
   customDomainRoutes: { label: 'custom domain route protocol' },
+  /** The API applies a project's own email recipient policy. */
+  projectEmailPolicy: { label: 'project email policy protocol' },
   /** Requires an `emailGateway` runtime artifact. */
   emailProtocolVersion: { label: 'email protocol version' },
 };

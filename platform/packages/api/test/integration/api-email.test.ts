@@ -42,7 +42,7 @@ import { signConfirmToken } from '../../src/auth/confirm-token.ts';
 import { revokeOwnerVerifiedDestinationsForUserChange } from '../../src/db.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as dbModule from '../../src/db.ts';
-import { emailMonthlyUsage } from '../../src/email/admission-schema.ts';
+import { emailMonthlyUsage, emailProjectControls } from '../../src/email/admission-schema.ts';
 import { setProjectEmailLimits, setProjectEmailSuspended } from '../../src/email/admission.ts';
 import { emailSharedRecipients } from '../../src/email/connection-schema.ts';
 import {
@@ -2283,7 +2283,7 @@ describe('GET /projects/:id/email/settings', () => {
       emailAlias: null,
       sharedDomain: null,
       sharedInbound: null,
-      recipientPolicy: { mode: 'verified', domains: [] },
+      recipientPolicy: { source: 'platform', mode: 'verified', domains: [] },
     });
     expect(await env.ROUTING.get('email-recipient-policy')).toBe(
       JSON.stringify({ mode: 'verified', domains: [] }),
@@ -2301,7 +2301,14 @@ describe('GET /projects/:id/email/settings', () => {
     const body = await (await settings(project.id, user.jwt)).json();
     expect(body).toMatchObject({
       domains: { management: 'admin' },
-      recipientPolicy: { mode: 'domains', domains: ['corp.example'] },
+      recipientPolicy: { source: 'platform', mode: 'domains', domains: ['corp.example'] },
+    });
+
+    await env.db
+      .insert(emailProjectControls)
+      .values({ project_id: project.id, recipient_policy: { mode: 'any', domains: [] } });
+    expect(await (await settings(project.id, user.jwt)).json()).toMatchObject({
+      recipientPolicy: { source: 'project', mode: 'any', domains: [] },
     });
   });
 });

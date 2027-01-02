@@ -329,6 +329,17 @@ function auditTarget(
           burst: boundedString(body.burst, 16),
         });
       }
+      if (segments[3] === 'policy') {
+        return JSON.stringify({
+          project,
+          ...(segments[4] === 'clear'
+            ? {}
+            : {
+                mode: boundedString(body.mode, 512),
+                domains: boundedString(body.domains, 100 * 254, true),
+              }),
+        });
+      }
       if (segments[3] === 'suspend') {
         return JSON.stringify({ project, suspended: body.suspended === true });
       }

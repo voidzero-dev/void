@@ -312,7 +312,7 @@ The runtime defaults `from` from those two bindings and refuses to send when eit
 
 ### Who a project may send to
 
-`email_destinations` records consent per project and recipient. Admission reads verified destinations, current ownership, and installation policy from PostgreSQL. The default shared-sender policy requires verified destinations; operators may allow exact external domains or all external recipients. Destinations on the platform’s shared mail domain always require project consent. Custom senders may send externally when their domain and credential are ready, subject to transport capability, suspension, and quotas.
+`email_destinations` records consent per project and recipient. Admission reads verified destinations, current ownership, and installation policy from PostgreSQL. The default shared-sender policy requires verified destinations; operators may allow exact external domains or all external recipients, for the platform or for one project (`email_project_controls.recipient_policy`). Destinations on the platform’s shared mail domain always require project consent. Custom senders may send externally when their domain and credential are ready, subject to transport capability, suspension, and quotas.
 
 KV contains routing and policy hints; it cannot authorize a send. Cloudflare destination addresses are account-level, so upstream cleanup occurs only after the last project reference is removed.
 

@@ -283,6 +283,7 @@ export const authEditRequest = (path: string) =>
 export const EmailSettingsView = view<AdminEmailSettings>()({
   id: true,
   policy: true,
+  projectPolicies: true,
   management: true,
   senderDomain: true,
 });
@@ -295,6 +296,7 @@ export const EmailProjectView = view<AdminEmailProject>()({
   received: true,
   monthlyLimit: true,
   burstLimit: true,
+  recipientPolicy: true,
   isSuspended: true,
   domains: true,
   destinations: true,

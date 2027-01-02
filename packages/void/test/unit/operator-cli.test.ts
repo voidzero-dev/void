@@ -421,7 +421,7 @@ describe('operator argument and help coverage', () => {
         command,
       })),
     );
-    expect(operations).toHaveLength(108);
+    expect(operations).toHaveLength(109);
     for (const { group, action, command } of operations) {
       // Security commands check their own words and flags; each has a sample.
       const security = group === 'security' ? SECURITY_SAMPLES[action] : [];
@@ -444,7 +444,9 @@ describe('operator argument and help coverage', () => {
               'public',
               '--token-stdin',
             ]
-          : [];
+          : action === 'policy-clear'
+            ? ['--project', 'p1']
+            : [];
       const result = parseOperatorArgs([group, action, ...parameters, ...configureFlags]);
       expect(result).toMatchObject({ group, action });
       // A change offers --plan and --timeout; the security probe acts without a preview.
@@ -907,6 +909,25 @@ describe('operator argument and help coverage', () => {
       tokenStdin: true,
       yes: true,
     });
+    expect(
+      parseOperatorArgs([
+        'email',
+        'policy-set',
+        'domains',
+        '--domains',
+        'a.example',
+        '--project=x y',
+      ]),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/email/projects/x%20y/policy',
+      body: { mode: 'domains', domains: 'a.example' },
+    });
+    expect(parseOperatorArgs(['email', 'policy-set', 'any'])).toMatchObject({
+      path: '/email/policy',
+      body: { mode: 'any' },
+    });
+    expect(() => parseOperatorArgs(['email', 'policy-clear'])).toThrow('--project is required');
     const outboundOnly = parseOperatorArgs([
       'email',
       'domain-add',
