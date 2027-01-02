@@ -84,7 +84,7 @@ export default defineRoom({
 - `ctx.room.getConnections()`: returns every open connection. Like `broadcast`, it leaves out connections that are closing, even if the browser hasn't answered the close yet.
 - `ctx.room.getConnection(id)`: returns the open connection with that ID, or `undefined`.
 - `ctx.connection.send(event)`
-- `ctx.connection.close(code?, reason?)`
+- `ctx.connection.close(code?, reason?)`: closes the connection. `onMessage` gets nothing the client sends after that, including messages that were already on their way.
 - `ctx.connection.setState(data)`
 
 Add `actions` when other server code should reach the room. See [Server-side actions](#server-side-actions).
@@ -380,7 +380,7 @@ const room = getRoom('/relay/[accountId]', { params: { accountId } });
 const { closed } = await room.actions.revokeSession(session.id, 4001);
 ```
 
-The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed. To keep those clients from reconnecting, have them [call `socket.close()`](#reconnecting) when they hear `4001`.
+The account ID selects the same room the browser joined with `connect()`, including any custom room `key`. The result tells you how many of that session’s connections were closed. The room drops anything they still send, even if a client ignores the close. To keep those clients from reconnecting, have them [call `socket.close()`](#reconnecting) when they hear `4001`.
 
 Use the session ID from `getSession()` or your own records at both ends. A client can choose any ID in a URL or message. Trusting that ID could disconnect someone else.
 
