@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
@@ -8,6 +8,7 @@ import { execFileAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
+  linkNodeServer,
   spawnFixtureServer,
   spawnTestServer,
   startServer,
@@ -145,17 +146,6 @@ async function expectBuiltLazyCss(
   });
 }
 
-/** An app on Node.js brings this package, which the Pages playgrounds don't have. */
-async function linkNodeServer(repository: string, root: string) {
-  const target = join(root, 'node_modules/@hono/node-server');
-  await mkdir(dirname(target), { recursive: true });
-  await symlink(
-    await realpath(join(repository, 'playground/node-app/node_modules/@hono/node-server')),
-    target,
-    process.platform === 'win32' ? 'junction' : 'dir',
-  );
-}
-
 /**
  * Two requests that arrive together load a page's lazy components once between them, and both
  * must render them and link their CSS. A later request renders the components the framework kept.
@@ -277,7 +267,7 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
       const config = join(root, 'void.config.ts');
       let child: ReturnType<typeof spawnTestServer> | undefined;
       try {
-        await linkNodeServer(fileURLToPath(new URL('..', import.meta.url)), root);
+        await linkNodeServer(root);
         await writeFile(config, `export default { target: 'node' };\n`);
         await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
         const server = await startServer(

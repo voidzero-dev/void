@@ -19,7 +19,7 @@ import {
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { basename, join, relative } from 'node:path/posix';
+import { basename, dirname, join, relative } from 'node:path/posix';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
@@ -67,6 +67,18 @@ function shouldCopyPlaygroundPath(sourceRoot: string, path: string): boolean {
   const relativePath = relative(normalizedSourceRoot, normalizedPath);
   const topLevelEntry = relativePath.split('/')[0];
   return relativePath === '' || !GENERATED_PLAYGROUND_ENTRIES.has(topLevelEntry);
+}
+
+/** An app on Node.js brings this package, which the Pages playgrounds don't have. */
+export async function linkNodeServer(root: string): Promise<void> {
+  const source = '../playground/node-app/node_modules/@hono/node-server';
+  const target = join(root, 'node_modules/@hono/node-server');
+  await mkdir(dirname(target), { recursive: true });
+  await symlink(
+    await realpath(fileURLToPath(new URL(source, import.meta.url))),
+    target,
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
 }
 
 export async function linkFixtureDependencies(

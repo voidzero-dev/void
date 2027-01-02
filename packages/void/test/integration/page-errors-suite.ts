@@ -431,7 +431,8 @@ ${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(
       (port) =>
         (child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
           cwd: fixture.root,
-          env: { ...process.env, PORT: String(port) },
+          // Vue reads this at runtime. Its development build throws errors that production only logs.
+          env: { ...process.env, NODE_ENV: 'production', PORT: String(port) },
         })),
       30_000,
     );
@@ -1364,6 +1365,13 @@ ${httpExceptionImport}export const loader = defineHandler(() => ({ usage: defer(
       });
       expect(response.status).toBe(500);
       expect(await response.text()).toContain('Custom server error');
+
+      // These pages throw while rendering.
+      for (const path of ['/falsy', '/island-falsy']) {
+        const failed = await fetch(server.base + path, { headers: { Accept: 'text/html' } });
+        expect(failed.status, path).toBe(500);
+        expect(await failed.text(), path).toContain('Custom server error');
+      }
 
       const reports = await recordReports(page);
       const documentLoads = await visitWithFailingModule(page, server.base + '/');
