@@ -14,6 +14,7 @@ import {
   ensureWranglerCompatibilityDate,
   ensureWranglerCompatibilityFlags,
   ensureWranglerNodejsAlsFlag,
+  frameworkDeployCompatibilityFlags,
   frameworkFlagsSatisfyRequirements,
   frameworkRequiredCompatibilityFlags,
   LATEST_KNOWN_COMPAT_DATE,
@@ -546,6 +547,26 @@ describe('frameworkFlagsSatisfyRequirements', () => {
   });
 });
 
+describe('frameworkDeployCompatibilityFlags', () => {
+  it('preserves an imported ALS-capable flag instead of adding nodejs_als', () => {
+    expect(frameworkDeployCompatibilityFlags(['nodejs_compat'], ['nodejs_als'], false)).toEqual([
+      'nodejs_compat',
+    ]);
+    expect(frameworkDeployCompatibilityFlags(['nodejs_als'], ['nodejs_als'], true)).toEqual([
+      'nodejs_als',
+      'nodejs_compat',
+    ]);
+    expect(frameworkDeployCompatibilityFlags([], ['nodejs_als'], false)).toEqual(['nodejs_als']);
+    expect(frameworkDeployCompatibilityFlags(['custom_flag'], ['nodejs_als'], false)).toEqual([
+      'custom_flag',
+      'nodejs_als',
+    ]);
+    expect(
+      frameworkDeployCompatibilityFlags(['nodejs_compat'], ['nodejs_compat', 'nodejs_als'], false),
+    ).toEqual(['nodejs_compat']);
+  });
+});
+
 describe('syncFrameworkCompatibility', () => {
   it('reconciles worker flags in typed projects and keeps cloudflare flags', async () => {
     await setup(
@@ -846,7 +867,7 @@ describe('syncFrameworkCompatibility', () => {
     expect(await readRaw('.void-wrangler.jsonc')).toContain('// void:published-traffic:v1:');
   });
 
-  it('adds worker flags to a legacy root Wrangler config without removing authored flags', async () => {
+  it('adds only required flags to a legacy root Wrangler config', async () => {
     await setup('wrangler.jsonc', '{ "compatibility_flags": ["custom_flag"] }');
     expect(
       syncFrameworkCompatibility(tmpDir, {
@@ -858,17 +879,16 @@ describe('syncFrameworkCompatibility', () => {
     ).toBe(true);
     expect(JSON.parse(await readRaw('wrangler.jsonc')).compatibility_flags).toEqual([
       'custom_flag',
-      'nodejs_compat',
       'nodejs_als',
     ]);
   });
 
-  it('does not write generated framework flags into a legacy build config', async () => {
+  it('does not write worker or generated flags into a legacy build config', async () => {
     await setup('wrangler.jsonc', '{ "compatibility_date": "2026-03-24" }');
     expect(
       syncFrameworkCompatibility(tmpDir, {
         compatibilityDate: '2026-03-24',
-        workerFlags: undefined,
+        workerFlags: ['nodejs_compat'],
         requiredFlags: ['nodejs_als'],
         command: 'build',
       }),

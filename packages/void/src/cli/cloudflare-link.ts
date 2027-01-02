@@ -168,7 +168,7 @@ export async function prepareExistingCloudflareDeploy(options: {
     workerFlags: voidConfig.worker?.compatibility_flags,
     cloudflareFlags: voidConfig.cloudflare?.compatibility_flags,
     requiredFlags,
-    onlyWhenTracked: true,
+    onlyWhenTracked: frameworkName === undefined,
   });
   const text = readFileSync(options.configPath, 'utf8');
   const initialConfig = parse(text) as Record<string, unknown> | null | undefined;

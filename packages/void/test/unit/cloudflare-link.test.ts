@@ -361,6 +361,34 @@ describe('verified existing Worker link', () => {
       JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')).frameworkCompatibilityFlags,
     ).toBeUndefined();
   });
+  it('rejects a first-time link when authored Worker flags differ from the existing Worker', async () => {
+    const deps = options();
+    await rm(deps.configPath);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default {
+  cloudflare: { name: 'site' },
+  worker: { compatibility_flags: ['nodejs_compat'] },
+};
+`,
+    );
+    deps.configPath = materializeCloudflareConfig(root);
+    deps.readExistingWorker.mockResolvedValue({
+      ...worker,
+      runtime: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_als'],
+      },
+    });
+
+    await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('compatibility_flags');
+    expect(readCloudflareLink(root)).toBeNull();
+    expect(readDeploymentPlatform(root)).toBeNull();
+  });
   it('leaves generated framework flags untouched when link validation fails', async () => {
     const deps = options();
     await rm(deps.configPath);

@@ -79,7 +79,10 @@ import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import { findStaticOutputProblem } from './static-output.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
-import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
+import {
+  frameworkDeployCompatibilityFlags,
+  readWranglerManagedQueueCleanupCandidates,
+} from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
 const DEFAULT_COMPATIBILITY_DATE = '2026-09-11';
@@ -165,6 +168,15 @@ export async function prepareCloudflareFrameworkArtifact(options: {
   if (preset.cloudflareArtifact === 'vite-plugin') {
     return;
   }
+  const configuredFlags = Array.isArray(rootConfig.compatibility_flags)
+    ? rootConfig.compatibility_flags.filter((flag): flag is string => typeof flag === 'string')
+    : [];
+  const compatibilityFlags = frameworkDeployCompatibilityFlags(
+    configuredFlags,
+    preset.cloudflareCompatibilityFlags,
+    // The PostgreSQL and MySQL drivers need workerd's Node modules, as in a managed deploy.
+    analysis.dialect !== 'sqlite',
+  );
   writeCloudflareFrameworkDeployConfig({
     configPath,
     deployPointerPath: deployPointerPath(root),
@@ -176,11 +188,7 @@ export async function prepareCloudflareFrameworkArtifact(options: {
       voidConfig.worker?.compatibility_date ??
       readWranglerTopLevelString(rootConfig, 'compatibility_date') ??
       DEFAULT_COMPATIBILITY_DATE,
-    // The PostgreSQL and MySQL drivers need workerd's Node modules, as in a managed deploy.
-    compatibilityFlags:
-      analysis.dialect === 'sqlite'
-        ? preset.cloudflareCompatibilityFlags
-        : [...(preset.cloudflareCompatibilityFlags ?? []), 'nodejs_compat'],
+    compatibilityFlags,
     crons: [...new Set(crons.flatMap((job) => job.crons))],
     requiredSecrets: requiredSecretNames,
     versionMetadataBinding,

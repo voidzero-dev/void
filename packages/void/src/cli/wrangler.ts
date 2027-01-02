@@ -945,6 +945,23 @@ export function frameworkFlagsSatisfyRequirements(
   );
 }
 
+/** Combine configured flags with framework deploy requirements. */
+export function frameworkDeployCompatibilityFlags(
+  configuredFlags: ReadonlyArray<string>,
+  presetFlags: ReadonlyArray<string> | undefined,
+  needsNodejsCompat: boolean,
+): Array<string> {
+  const requiredFlags = [...(presetFlags ?? []), ...(needsNodejsCompat ? ['nodejs_compat'] : [])];
+  return [
+    ...new Set([
+      ...configuredFlags,
+      ...requiredFlags.filter(
+        (flag) => !frameworkFlagsSatisfyRequirements(configuredFlags, [flag]),
+      ),
+    ]),
+  ];
+}
+
 /**
  * Sync compatibility settings into the Wrangler config that framework adapters read.
  *
@@ -1030,10 +1047,10 @@ export function syncFrameworkCompatibility(
   if (options.onlyWhenTracked || options.compatibilityDate === undefined) {
     return false;
   }
-  const legacyRequiredFlags = options.command === 'serve' ? requiredFlags : [];
+  const legacyFlags = options.command === 'serve' ? requiredFlags : [];
   return writeProvisionedWranglerConfig(root, {
     setCompatibilityDate: options.compatibilityDate,
-    compatibilityFlags: [...workerFlags, ...legacyRequiredFlags],
+    compatibilityFlags: legacyFlags,
   }).modified;
 }
 
