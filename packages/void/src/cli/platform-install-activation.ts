@@ -5,7 +5,11 @@ import type {
   createPlatformWorkerConfigs,
 } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
-import { platformWorkerAction, platformWorkerDeployCallbacks } from './platform-install-workers.ts';
+import {
+  beginWorkerCutover,
+  platformWorkerAction,
+  platformWorkerDeployCallbacks,
+} from './platform-install-workers.ts';
 import { readWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { verifyPlatformHealth, bootstrapPlatformSharedEmail } from './platform-installer-health.ts';
 import type { PlatformHealthCheckUrls } from './platform-installer-health.ts';
@@ -15,7 +19,6 @@ import {
   mergePlatformWorkerTrafficConfig,
 } from './platform-installer-resources.ts';
 import {
-  secretCheckpoint,
   createPlatformHealthProbeToken,
   platformWorkerSecretPayload,
 } from './platform-installer-secrets.ts';
@@ -32,14 +35,13 @@ import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import {
   recordWorkerCutoverResolution,
   recordWorkerTrafficState,
-  nextWorkerCutoverGeneration,
   recordWorkerSecretUpdateState,
   deployPlatformWorker,
   platformWorkerApiReadRunner,
   verifyPlatformWorkerCutoverVersions,
 } from './platform-installer-workers.ts';
 import type { PlatformInstallPlanAction } from './platform-plan.ts';
-import { writeInstallationManifest, writePendingInstallationSecrets } from './platform-registry.ts';
+import { writeInstallationManifest } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
 
 export async function enableInstallationServices(input: {
@@ -96,7 +98,7 @@ export async function enableInstallationServices(input: {
     runtime,
     runtimeProvenance,
   } = input;
-  const { plan, secrets } = state;
+  const { plan } = state;
 
   await checkpointOperation('enabling');
   if (requiresStagedCommit) {
@@ -118,26 +120,7 @@ export async function enableInstallationServices(input: {
       state.workerRollbacks = [];
     }
 
-    state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);
-    if (state.workerSecretUpdateIntent) {
-      state.manifest = recordWorkerSecretUpdateState(
-        state.manifest,
-        state.workerCutoverGeneration,
-        'pending',
-        state.workerSecretUpdateIntent.id,
-        now(),
-      );
-      writeInstallationManifest(state.manifest);
-      await writeRemoteInstallationCheckpoint(dependencies.client, plan, state.manifest);
-      state.workerSecretUpdateIntent = {
-        ...state.workerSecretUpdateIntent,
-        generation: state.workerCutoverGeneration,
-      };
-      writePendingInstallationSecrets(
-        state.manifest,
-        secretCheckpoint(secrets, state.workerSecretUpdateIntent),
-      );
-    }
+    await beginWorkerCutover(state, dependencies.client, writeRemoteInstallationCheckpoint, now);
     const writeManifest = async (next: PlatformInstallationManifest): Promise<void> => {
       state.manifest = next;
       writeInstallationManifest(next);

@@ -33,6 +33,7 @@ import {
 } from './platform-install-preparation.ts';
 import { provisionInstallationServices } from './platform-install-provisioning.ts';
 import {
+  beginWorkerCutover,
   orderPlatformWorkersByBindings,
   uploadInstallationWorkers,
 } from './platform-install-workers.ts';
@@ -85,7 +86,6 @@ import {
   interruptedWorkerCutover,
   nextTrafficGeneration,
   recoverInterruptedPlatformWorkerCutover,
-  nextWorkerCutoverGeneration,
   recordWorkerSecretUpdateState,
 } from './platform-installer-workers.ts';
 import { platformWorkersDevUrl } from './platform-plan.ts';
@@ -833,36 +833,7 @@ export async function installPlatform(
       ids,
       runPinnedPlatformWrangler,
     };
-    const beginWorkerCutover = async () => {
-      state.workerCutoverGeneration = nextWorkerCutoverGeneration(state.manifest);
-      if (state.workerSecretUpdateIntent) {
-        // Keep this authorized intent resumable on either side of the next
-        // manifest checkpoint before binding it to the new generation.
-        state.workerSecretUpdateIntent = { ...state.workerSecretUpdateIntent, generation: null };
-        writePendingInstallationSecrets(
-          state.manifest,
-          secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
-        );
-        state.manifest = recordWorkerSecretUpdateState(
-          state.manifest,
-          state.workerCutoverGeneration,
-          'pending',
-          state.workerSecretUpdateIntent.id,
-          now(),
-        );
-        writeInstallationManifest(state.manifest);
-        await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
-        state.workerSecretUpdateIntent = {
-          ...state.workerSecretUpdateIntent,
-          generation: state.workerCutoverGeneration,
-        };
-        writePendingInstallationSecrets(
-          state.manifest,
-          secretCheckpoint(state.secrets, state.workerSecretUpdateIntent),
-        );
-      }
-    };
-    await beginWorkerCutover();
+    await beginWorkerCutover(state, dependencies.client, writeRemoteInstallationCheckpoint, now);
     if (schedulerConfigs) {
       const generation = state.workerCutoverGeneration;
       await uploadInstallationWorkers({
@@ -882,7 +853,7 @@ export async function installPlatform(
       restoredPublicEndpoints = false;
       writeInstallationManifest(state.manifest);
       await writeRemoteInstallationCheckpoint(dependencies.client, state.plan, state.manifest);
-      await beginWorkerCutover();
+      await beginWorkerCutover(state, dependencies.client, writeRemoteInstallationCheckpoint, now);
     }
     await uploadInstallationWorkers({
       ...uploadOptions,
